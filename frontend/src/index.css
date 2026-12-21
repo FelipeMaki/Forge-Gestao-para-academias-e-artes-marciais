@@ -1,0 +1,148 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: "Barlow Condensed", "Arial Narrow", ui-sans-serif, sans-serif;
+
+  --color-ink-950: #0d0f12;
+  --color-ink-900: #14161a;
+  --color-ink-800: #1b1e24;
+  --color-ink-700: #262b33;
+  --color-ink-600: #343a45;
+  --color-ink-500: #4b5361;
+  --color-ink-400: #6b7280;
+  --color-ink-300: #9ca3af;
+  --color-ink-200: #d1d5db;
+  --color-ink-100: #eceef1;
+
+  --color-cream-50: #fcfbf8;
+  --color-cream-100: #f6f4ef;
+  --color-cream-200: #ece8df;
+  --color-cream-300: #ddd6c8;
+  --color-cream-400: #c4baa8;
+
+  --color-flame-50: #fff5ef;
+  --color-flame-100: #ffe8db;
+  --color-flame-200: #ffcfb6;
+  --color-flame-300: #ffa97f;
+  --color-flame-400: #fb7c45;
+  --color-flame-500: #f25a1c;
+  --color-flame-600: #dd450b;
+  --color-flame-700: #b73609;
+  --color-flame-800: #922d0f;
+  --color-flame-900: #772810;
+
+  --color-ember-300: #ffd166;
+  --color-ember-400: #ffb000;
+  --color-ember-500: #e09600;
+
+  --color-success-50: #ecfdf5;
+  --color-success-100: #d1fae5;
+  --color-success-500: #10b981;
+  --color-success-600: #0f8a61;
+  --color-success-700: #0b6b4c;
+
+  --color-warn-50: #fffbeb;
+  --color-warn-100: #fef3c7;
+  --color-warn-600: #b45309;
+  --color-warn-700: #92400e;
+
+  --color-danger-50: #fef2f2;
+  --color-danger-100: #fee2e2;
+  --color-danger-500: #dc4c46;
+  --color-danger-600: #c0392f;
+  --color-danger-700: #991b1b;
+
+  --color-info-50: #eff6ff;
+  --color-info-100: #dbeafe;
+  --color-info-600: #2563eb;
+  --color-info-700: #1d4ed8;
+
+  --shadow-card: 0 1px 2px rgba(20, 22, 26, 0.04), 0 8px 24px -12px rgba(20, 22, 26, 0.12);
+  --shadow-lift: 0 2px 4px rgba(20, 22, 26, 0.05), 0 18px 36px -16px rgba(20, 22, 26, 0.22);
+
+  --animate-fade-in: fade-in 0.22s ease-out;
+  --animate-slide-up: slide-up 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-scale-in: scale-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-slide-in-left: slide-in-left 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes slide-in-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slide-up {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes scale-in {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-cream-100 font-sans text-ink-900;
+  }
+
+  ::selection {
+    background-color: var(--color-flame-500);
+    color: white;
+  }
+
+  button, a, input, select, textarea {
+    @apply outline-none;
+  }
+
+  :focus-visible {
+    @apply ring-2 ring-flame-500/60 ring-offset-2 ring-offset-white;
+  }
+
+  dialog::backdrop {
+    background: rgba(13, 15, 18, 0.55);
+    backdrop-filter: blur(4px);
+  }
+}
+
+@layer utilities {
+  .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.01em;
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(20, 22, 26, 0.2) transparent;
+  }
+
+  .bg-grid-dark {
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 44px 44px;
+  }
+
+  .bg-forge-glow {
+    background:
+      radial-gradient(ellipse 70% 60% at 85% 10%, rgba(242, 90, 28, 0.32), transparent 60%),
+      radial-gradient(ellipse 50% 45% at 10% 95%, rgba(255, 176, 0, 0.14), transparent 65%),
+      #14161a;
+  }
+}
