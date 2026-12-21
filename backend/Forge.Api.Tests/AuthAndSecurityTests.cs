@@ -226,10 +226,10 @@ public sealed class AuthAndSecurityTests
         var same = await client.PostAsync("/api/auth/change-password", new { currentPassword = ForgeApiFactory.AdminPassword, newPassword = ForgeApiFactory.AdminPassword });
         await ForgeClient.AssertStatusAsync(same, HttpStatusCode.BadRequest, "same new password");
 
-        var wrongCurrent = await client.PostAsync("/api/auth/change-password", new { currentPassword = "Wrong@Password2026!", newPassword = "NewForge@2026!Admin" });
+        var wrongCurrent = await client.PostAsync("/api/auth/change-password", new { currentPassword = "Wrong@Password2026!", newPassword = "NewForge@Test2026!Admin" });
         await ForgeClient.AssertStatusAsync(wrongCurrent, HttpStatusCode.BadRequest, "wrong current password");
 
-        const string newPassword = "NewForge@2026!Admin";
+        const string newPassword = "NewForge@Test2026!Admin";
         var changed = await client.PostAsync("/api/auth/change-password", new { currentPassword = ForgeApiFactory.AdminPassword, newPassword });
         await ForgeClient.AssertStatusAsync(changed, HttpStatusCode.OK, "valid password change");
 

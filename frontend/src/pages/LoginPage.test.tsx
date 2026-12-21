@@ -46,10 +46,10 @@ describe('LoginPage', () => {
     const auth = renderLogin();
 
     await user.type(screen.getByLabelText(/e-mail/i), '  admin@forge.local ');
-    await user.type(screen.getByLabelText(/^senha/i), 'Forge@2026!Admin');
+    await user.type(screen.getByLabelText(/^senha/i), 'Forge@Test2026!Admin');
     await user.click(screen.getByRole('button', { name: /acessar o forge/i }));
 
-    expect(auth.login).toHaveBeenCalledWith('admin@forge.local', 'Forge@2026!Admin');
+    expect(auth.login).toHaveBeenCalledWith('admin@forge.local', 'Forge@Test2026!Admin');
   });
 
   it('explains rate-limited logins and clears the password', async () => {

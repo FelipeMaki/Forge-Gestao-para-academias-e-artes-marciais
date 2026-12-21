@@ -3,7 +3,7 @@ import { evaluatePassword, generateStrongPassword } from './password';
 
 describe('password policy', () => {
   it('accepts a password with length, cases, digit, symbol and unique characters', () => {
-    const result = evaluatePassword('Forge@2026!Admin');
+    const result = evaluatePassword('Forge@Test2026!Admin');
     expect(result.valid).toBe(true);
     expect(result.checks.every((check) => check.ok)).toBe(true);
   });
@@ -26,7 +26,7 @@ describe('password policy', () => {
     const repeated = evaluatePassword('Aaaaaaaa1!aa');
     expect(repeated.checks.find((check) => check.id === 'unique')?.ok).toBe(false);
     expect(repeated.valid).toBe(false);
-    expect(evaluatePassword('Forge@2026!Admin').checks.find((check) => check.id === 'unique')?.ok).toBe(true);
+    expect(evaluatePassword('Forge@Test2026!Admin').checks.find((check) => check.id === 'unique')?.ok).toBe(true);
   });
 
   it('generates strong passwords that satisfy the policy', () => {
