@@ -52,6 +52,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('forge:unauthorized', onUnauthorized);
   }, []);
 
+  // The server blocks the API with 403 password_change_required when MustChangePassword is set
+  // (for example after an admin reset). Refresh the session so the router redirects to /alterar-senha.
+  useEffect(() => {
+    const onPasswordChangeRequired = () => {
+      void refresh();
+    };
+    window.addEventListener('forge:password-change-required', onPasswordChangeRequired);
+    return () => window.removeEventListener('forge:password-change-required', onPasswordChangeRequired);
+  }, [refresh]);
+
   const login = useCallback(
     async (email: string, password: string) => {
       await api<SessionUser>('/api/auth/login', {

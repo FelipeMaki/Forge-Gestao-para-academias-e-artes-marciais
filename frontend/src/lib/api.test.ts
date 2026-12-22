@@ -133,6 +133,41 @@ describe('api client', () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
+  it('exposes the error code and dispatches forge:password-change-required on 403 password_change_required', async () => {
+    document.cookie = 'forge_csrf=token; path=/';
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        { code: 'password_change_required', message: 'Você precisa alterar a senha inicial antes de continuar.' },
+        403,
+      ),
+    );
+    const listener = vi.fn();
+    window.addEventListener('forge:password-change-required', listener);
+
+    const error = await api('/api/students', { method: 'POST', body: {} }).catch((err: unknown) => err);
+
+    window.removeEventListener('forge:password-change-required', listener);
+    expect(error).toBeInstanceOf(ApiError);
+    const apiError = error as ApiError;
+    expect(apiError.status).toBe(403);
+    expect(apiError.code).toBe('password_change_required');
+    expect(apiError.message).toBe('Você precisa alterar a senha inicial antes de continuar.');
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not dispatch forge:password-change-required for other forbidden responses', async () => {
+    document.cookie = 'forge_csrf=token; path=/';
+    fetchMock.mockResolvedValueOnce(jsonResponse({ code: 'forbidden', message: 'Sem permissão.' }, 403));
+    const listener = vi.fn();
+    window.addEventListener('forge:password-change-required', listener);
+
+    const error = await api('/api/students', { method: 'POST', body: {} }).catch((err: unknown) => err);
+
+    window.removeEventListener('forge:password-change-required', listener);
+    expect((error as ApiError).code).toBe('forbidden');
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it('wraps network failures in an ApiError with status 0', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     const error = await api('/api/students').catch((err: unknown) => err);

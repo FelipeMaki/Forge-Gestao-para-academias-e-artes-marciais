@@ -1,12 +1,14 @@
 export class ApiError extends Error {
   status: number;
   errors?: Record<string, string[]>;
+  code?: string;
 
-  constructor(message: string, status: number, errors?: Record<string, string[]>) {
+  constructor(message: string, status: number, errors?: Record<string, string[]>, code?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.errors = errors;
+    this.code = code;
   }
 }
 
@@ -91,14 +93,18 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
   const payload = contentType.includes('application/json') ? await response.json().catch(() => null) : await response.text();
 
   if (!response.ok) {
-    const data = payload as { message?: string; errors?: Record<string, string[]> } | null;
+    const data = payload as { message?: string; errors?: Record<string, string[]>; code?: string } | null;
     const message =
       (typeof data === 'object' && data?.message) ||
       (response.status === 403 ? 'Você não tem permissão para realizar esta ação.' : 'Ocorreu um erro ao processar sua solicitação.');
+    const code = typeof data === 'object' && data?.code ? data.code : undefined;
     if (response.status === 401 && !options.skipUnauthorizedEvent && !path.startsWith('/api/auth/')) {
       window.dispatchEvent(new Event('forge:unauthorized'));
     }
-    throw new ApiError(message, response.status, data?.errors);
+    if (response.status === 403 && code === 'password_change_required' && !path.startsWith('/api/auth/')) {
+      window.dispatchEvent(new Event('forge:password-change-required'));
+    }
+    throw new ApiError(message, response.status, data?.errors, code);
   }
 
   return payload as T;
