@@ -17,5 +17,7 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
     css: false,
+    // Playwright specs live in e2e/ and are executed by @playwright/test, not Vitest.
+    include: ['src/**/*.test.{ts,tsx}'],
   },
 });
