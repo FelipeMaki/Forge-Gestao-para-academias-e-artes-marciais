@@ -5,7 +5,9 @@ using System.Text.Json.Serialization;
 using Forge.Api.Infrastructure;
 using Forge.Api.Integrations.Payments;
 using Forge.Api.Integrations.WhatsApp;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
@@ -115,6 +117,15 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
     public const string WhatsAppAppSecret = "test-whatsapp-app-secret";
     public const string WhatsAppVerifyToken = "test-whatsapp-verify-token";
 
+    private readonly IReadOnlyDictionary<string, string?> _configOverrides;
+
+    public ForgeApiFactory(IReadOnlyDictionary<string, string?>? configOverrides = null, bool forceAdminPasswordChange = false)
+    {
+        _configOverrides = configOverrides ?? new Dictionary<string, string?>();
+        ForceAdminPasswordChange = forceAdminPasswordChange;
+    }
+
+    public bool ForceAdminPasswordChange { get; }
     public TestClock Clock { get; } = new();
     public FakePaymentGateway Payments { get; } = new();
     public FakeWhatsAppGateway WhatsApp { get; } = new();
@@ -124,11 +135,11 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
         builder.UseEnvironment("Testing");
         builder.ConfigureAppConfiguration((_, config) =>
         {
-            config.AddInMemoryCollection(new Dictionary<string, string?>
+            var settings = new Dictionary<string, string?>
             {
                 ["ADMIN_EMAIL"] = AdminEmail,
                 ["ADMIN_INITIAL_PASSWORD"] = AdminPassword,
-                ["ADMIN_FORCE_PASSWORD_CHANGE"] = "false",
+                ["ADMIN_FORCE_PASSWORD_CHANGE"] = ForceAdminPasswordChange ? "true" : "false",
                 ["SEED_DEMO_DATA"] = "false",
                 ["PUBLIC_APP_URL"] = "http://localhost:8080",
                 ["APP_TIMEZONE"] = "America/Sao_Paulo",
@@ -140,7 +151,13 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
                 ["WHATSAPP_APP_SECRET"] = WhatsAppAppSecret,
                 ["WHATSAPP_WEBHOOK_VERIFY_TOKEN"] = WhatsAppVerifyToken,
                 ["WHATSAPP_SEND_DELAY_MS"] = "0",
-            });
+            };
+            foreach (var pair in _configOverrides)
+            {
+                settings[pair.Key] = pair.Value;
+            }
+
+            config.AddInMemoryCollection(settings);
         });
         builder.ConfigureTestServices(services =>
         {
@@ -150,8 +167,29 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
             services.AddSingleton<IPaymentGateway>(Payments);
             services.RemoveAll<IWhatsAppGateway>();
             services.AddSingleton<IWhatsAppGateway>(WhatsApp);
+            // TestServer has no real socket, so a header lets tests simulate the proxy's remote IP
+            // before ForwardedHeadersMiddleware runs (ignored when the header is absent).
+            services.AddSingleton<IStartupFilter, TestRemoteIpStartupFilter>();
         });
     }
+}
+
+public sealed class TestRemoteIpStartupFilter : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (context, nextMiddleware) =>
+        {
+            var header = context.Request.Headers["X-Test-Remote-Ip"].ToString();
+            if (IPAddress.TryParse(header, out var address))
+            {
+                context.Connection.RemoteIpAddress = address;
+            }
+
+            await nextMiddleware();
+        });
+        next(app);
+    };
 }
 
 /// <summary>
@@ -239,12 +277,18 @@ public sealed class ForgeClient
     public Task<HttpResponseMessage> PostAsync(string path, object? body = null, IDictionary<string, string>? headers = null) =>
         SendAsync(HttpMethod.Post, path, body ?? new { }, headers);
 
-    public async Task<HttpResponseMessage> PostRawAsync(string path, string rawJson, IDictionary<string, string>? headers = null)
+    public async Task<HttpResponseMessage> PostRawAsync(
+        string path, string rawJson, IDictionary<string, string>? headers = null, bool withCsrf = false)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, path)
         {
             Content = new StringContent(rawJson, Encoding.UTF8, "application/json"),
         };
+        if (withCsrf && IncludeCsrf)
+        {
+            request.Headers.TryAddWithoutValidation("X-CSRF-Token", await GetCsrfTokenAsync());
+        }
+
         if (headers is not null)
         {
             foreach (var header in headers)
@@ -285,6 +329,24 @@ public sealed class ForgeClient
         await AssertSuccessAsync(response, "reception login");
         return this;
     }
+
+    public static string? HeaderValue(HttpResponseMessage response, string name)
+    {
+        if (response.Headers.TryGetValues(name, out var values))
+        {
+            return string.Join(", ", values);
+        }
+
+        if (response.Content.Headers.TryGetValues(name, out var contentValues))
+        {
+            return string.Join(", ", contentValues);
+        }
+
+        return null;
+    }
+
+    public static IReadOnlyList<string> SetCookies(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("Set-Cookie", out var values) ? values.ToList() : [];
 
     public static async Task AssertSuccessAsync(HttpResponseMessage response, string context)
     {

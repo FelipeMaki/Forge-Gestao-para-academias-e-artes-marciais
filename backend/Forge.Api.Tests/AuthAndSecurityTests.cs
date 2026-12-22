@@ -121,6 +121,18 @@ public sealed class AuthAndSecurityTests
         Assert.Equal("Reception", receptionSession.GetProperty("user").GetProperty("role").GetString());
         Assert.True(receptionSession.GetProperty("user").GetProperty("mustChangePassword").GetBoolean());
 
+        // A temporary password only unlocks the auth endpoints needed to replace it; every other API call is blocked server-side.
+        var blockedUntilChanged = await reception.GetAsync("/api/dashboard");
+        await ForgeClient.AssertStatusAsync(blockedUntilChanged, HttpStatusCode.Forbidden, "reception dashboard before changing password");
+        var blockedJson = await reception.JsonAsync(blockedUntilChanged);
+        Assert.Equal("password_change_required", blockedJson.GetProperty("code").GetString());
+
+        const string receptionNewPassword = "Recepcao@Forge2026!Nova";
+        var changed = await reception.PostAsync("/api/auth/change-password", new { currentPassword = receptionPassword, newPassword = receptionNewPassword });
+        await ForgeClient.AssertStatusAsync(changed, HttpStatusCode.OK, "reception changes initial password");
+        var refreshedSession = await reception.JsonAsync(await reception.GetAsync("/api/auth/session"));
+        Assert.False(refreshedSession.GetProperty("user").GetProperty("mustChangePassword").GetBoolean());
+
         // Admin-only areas.
         await ForgeClient.AssertStatusAsync(await reception.GetAsync("/api/settings/gym"), HttpStatusCode.Forbidden, "reception settings");
         await ForgeClient.AssertStatusAsync(await reception.PutAsync("/api/settings/gym", new { name = "Hack", defaultDueDay = 10 }), HttpStatusCode.Forbidden, "reception update settings");

@@ -271,6 +271,9 @@ public sealed class BillingAndDashboardTests
         const string receptionPassword = "Recepcao@Forge2026!";
         await ForgeClient.AssertSuccessAsync(await admin.PostAsync("/api/users", new { fullName = "Recepção Financeiro", email = receptionEmail, password = receptionPassword, role = "Reception" }), "create reception");
         var reception = await new ForgeClient(factory).LoginReceptionAsync(receptionEmail, receptionPassword);
+        await ForgeClient.AssertSuccessAsync(
+            await reception.PostAsync("/api/auth/change-password", new { currentPassword = receptionPassword, newPassword = "Recepcao@Forge2026!Nova" }),
+            "reception changes initial password");
 
         var (_, _, invoiceId) = await TestData.CreateStudentWithInvoiceAsync(admin, "Ana Clara Souza", "+5511987650101", "ana@forge.test");
 
