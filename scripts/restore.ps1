@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Forge - restauração do PostgreSQL a partir de um backup gerado por backup.ps1 (Windows/PowerShell).
 
@@ -24,7 +24,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-Set-Location (Split-Path -Parent $PSScriptRoot)
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$composeFile = Join-Path $root 'docker-compose.yml'
 
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
   throw 'Docker CLI não encontrado no PATH. Instale o Docker Desktop e tente novamente.'
@@ -46,34 +47,55 @@ if (-not $Force) {
 
 $keysFile = $resolved -replace 'forge-db-', 'forge-dpkeys-' -replace '\.sql\.gz$', '.tar.gz'
 
+# Executa o Compose a partir de um diretório neutro com caminhos explícitos:
+# algumas versões do Compose falham ao interpretar "%" no diretório atual.
+function Invoke-ForgeCompose([string[]]$ComposeArgs) {
+  Push-Location ([IO.Path]::GetTempPath())
+  try {
+    & docker compose --project-directory $root -f $composeFile @ComposeArgs
+  } finally {
+    Pop-Location
+  }
+}
+
 Write-Host 'Parando API e interface web...'
-docker compose stop web api
+Invoke-ForgeCompose @('stop', 'web', 'api') | Out-Null
 
 try {
   Write-Host 'Restaurando o banco de dados...'
-  docker compose cp $resolved 'db:/tmp/forge-restore.sql.gz'
+  Invoke-ForgeCompose @('cp', $resolved, 'db:/tmp/forge-restore.sql.gz')
   if ($LASTEXITCODE -ne 0) { throw 'Falha ao copiar o backup para o container do PostgreSQL.' }
 
-  $psql = 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
   if ($resolved.EndsWith('.gz')) {
-    docker compose exec -T db sh -c "gunzip -c /tmp/forge-restore.sql.gz | $psql"
+    Invoke-ForgeCompose @(
+      'exec', '-T', 'db', 'sh', '-c',
+      'gunzip -c /tmp/forge-restore.sql.gz | psql -q -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB > /dev/null'
+    )
   } else {
-    docker compose cp $resolved 'db:/tmp/forge-restore.sql'
-    docker compose exec -T db sh -c "psql -v ON_ERROR_STOP=1 -U `"`$POSTGRES_USER`" -d `"`$POSTGRES_DB`" < /tmp/forge-restore.sql"
+    Invoke-ForgeCompose @('cp', $resolved, 'db:/tmp/forge-restore.sql')
+    Invoke-ForgeCompose @(
+      'exec', '-T', 'db', 'sh', '-c',
+      'psql -q -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB < /tmp/forge-restore.sql > /dev/null'
+    )
   }
   if ($LASTEXITCODE -ne 0) { throw 'Falha ao restaurar o banco de dados. Os serviços serão religados; verifique o log do container db.' }
-  docker compose exec -T db sh -c 'rm -f /tmp/forge-restore.sql.gz /tmp/forge-restore.sql'
-}
-finally {
+  Invoke-ForgeCompose @('exec', '-T', 'db', 'sh', '-c', 'rm -f /tmp/forge-restore.sql.gz /tmp/forge-restore.sql') | Out-Null
+} finally {
   Write-Host 'Religando os serviços...'
-  docker compose start api web | Out-Null
+  Invoke-ForgeCompose @('start', 'api', 'web') | Out-Null
 }
 
 if (Test-Path -LiteralPath $keysFile) {
   Write-Host "Restaurando chaves de Data Protection de $keysFile ..."
-  docker compose cp $keysFile 'api:/tmp/forge-dpkeys.tar.gz'
-  docker compose exec -T api sh -c 'find /app/keys -mindepth 1 -delete && tar xzf /tmp/forge-dpkeys.tar.gz -C /app/keys && rm -f /tmp/forge-dpkeys.tar.gz'
-  docker compose restart api
+  # A API roda com filesystem read-only e /tmp em tmpfs: as chaves são enviadas em base64
+  # pelo argumento do sh, sem depender de "docker cp" para dentro do container.
+  $keysB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($keysFile))
+  Invoke-ForgeCompose @(
+    'exec', '-T', 'api', 'sh', '-c',
+    "find /app/keys -mindepth 1 -delete && echo $keysB64 | base64 -d | tar xzf - -C /app/keys"
+  )
+  if ($LASTEXITCODE -ne 0) { throw 'Falha ao restaurar as chaves de Data Protection.' }
+  Invoke-ForgeCompose @('restart', 'api') | Out-Null
   Write-Host 'Chaves restauradas e API reiniciada.'
 }
 

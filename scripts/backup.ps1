@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Forge - backup do PostgreSQL e das chaves de Data Protection (Windows/PowerShell).
 
@@ -19,39 +19,70 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-Set-Location (Split-Path -Parent $PSScriptRoot)
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$composeFile = Join-Path $root 'docker-compose.yml'
+$backupDir = Join-Path $root 'backups'
 
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
   throw 'Docker CLI não encontrado no PATH. Instale o Docker Desktop e tente novamente.'
 }
 
-New-Item -ItemType Directory -Force -Path 'backups' | Out-Null
+# Executa o Compose a partir de um diretório neutro com caminhos explícitos:
+# algumas versões do Compose falham ao interpretar "%" no diretório atual.
+function Invoke-ForgeCompose([string[]]$ComposeArgs) {
+  Push-Location ([IO.Path]::GetTempPath())
+  try {
+    & docker compose --project-directory $root -f $composeFile @ComposeArgs
+  } finally {
+    Pop-Location
+  }
+}
+
+function Get-ForgeComposeOutput([string[]]$ComposeArgs) {
+  Push-Location ([IO.Path]::GetTempPath())
+  try {
+    $output = & docker compose --project-directory $root -f $composeFile @ComposeArgs
+    $code = $LASTEXITCODE
+    return [pscustomobject]@{ Output = (@($output) -join "`n"); ExitCode = $code }
+  } finally {
+    Pop-Location
+  }
+}
+
+New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$dbFile = "backups\forge-db-$stamp.sql.gz"
-$keysFile = "backups\forge-dpkeys-$stamp.tar.gz"
+$dbFile = Join-Path $backupDir "forge-db-$stamp.sql.gz"
+$keysFile = Join-Path $backupDir "forge-dpkeys-$stamp.tar.gz"
 
 Write-Host 'Gerando dump do PostgreSQL...'
-docker compose exec -T db sh -c "pg_dump --clean --if-exists --no-owner --no-privileges -U `"`$POSTGRES_USER`" -d `"`$POSTGRES_DB`" | gzip -9 > /tmp/forge-backup.sql.gz"
+Invoke-ForgeCompose @(
+  'exec', '-T', 'db', 'sh', '-c',
+  'pg_dump --clean --if-exists --no-owner --no-privileges -U $POSTGRES_USER -d $POSTGRES_DB | gzip -9 > /tmp/forge-backup.sql.gz'
+)
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao gerar o dump do PostgreSQL (os containers estão em execução?).' }
-docker compose cp 'db:/tmp/forge-backup.sql.gz' $dbFile
+
+Invoke-ForgeCompose @('cp', 'db:/tmp/forge-backup.sql.gz', $dbFile)
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao copiar o dump para a pasta backups.' }
-docker compose exec -T db rm -f /tmp/forge-backup.sql.gz
+Invoke-ForgeCompose @('exec', '-T', 'db', 'rm', '-f', '/tmp/forge-backup.sql.gz') | Out-Null
 
 Write-Host 'Exportando chaves de Data Protection...'
-docker compose exec -T api tar czf /tmp/forge-dpkeys.tar.gz -C /app/keys .
-if ($LASTEXITCODE -eq 0) {
-  docker compose cp 'api:/tmp/forge-dpkeys.tar.gz' $keysFile
-  docker compose exec -T api rm -f /tmp/forge-dpkeys.tar.gz
-  if (-not (Test-Path $keysFile) -or (Get-Item $keysFile).Length -eq 0) {
+# A API roda com filesystem read-only e /tmp em tmpfs: o "docker cp" não enxerga o tmpfs,
+# então o tar é transmitido em base64 pelo stdout do exec.
+$keysResult = Get-ForgeComposeOutput @('exec', '-T', 'api', 'sh', '-c', 'tar czf - -C /app/keys . | base64')
+if ($keysResult.ExitCode -eq 0 -and $keysResult.Output.Trim().Length -gt 0) {
+  try {
+    [IO.File]::WriteAllBytes($keysFile, [Convert]::FromBase64String($keysResult.Output))
+  } catch {
     Remove-Item -Force -ErrorAction SilentlyContinue $keysFile
-    Write-Warning 'Não foi possível exportar as chaves de Data Protection (o container da API está em execução?).'
   }
-} else {
+}
+if (-not (Test-Path $keysFile) -or (Get-Item $keysFile).Length -eq 0) {
+  Remove-Item -Force -ErrorAction SilentlyContinue $keysFile
   Write-Warning 'Não foi possível exportar as chaves de Data Protection (o container da API está em execução?).'
 }
 
 $cutoff = (Get-Date).AddDays(-$RetentionDays)
-Get-ChildItem -Path 'backups' -File -ErrorAction SilentlyContinue |
+Get-ChildItem -Path $backupDir -File -ErrorAction SilentlyContinue |
   Where-Object {
     ($_.Name -like 'forge-db-*.sql.gz' -or $_.Name -like 'forge-dpkeys-*.tar.gz') -and $_.LastWriteTime -lt $cutoff
   } |

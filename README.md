@@ -123,6 +123,18 @@ docker compose up -d --build      # recompila e sobe após mudanças
 
 > **Importante:** não use `docker compose down -v` se quiser preservar os dados — a flag `-v` apaga os volumes.
 
+> **Caminho do projeto com `%` (Windows):** algumas versões do Docker Compose falham com
+> `invalid URL escape "% a"` quando o diretório atual contém `%` (por exemplo,
+> `...\super projeto 2027 100% atualizado\ckfront`). Nesse caso, crie um *junction* sem `%`/espaços e
+> execute os comandos `docker compose` a partir dele (os arquivos continuam sendo os mesmos):
+> ```powershell
+> New-Item -ItemType Junction -Path C:\forge -Target (Get-Location).Path
+> Set-Location C:\forge
+> docker compose up -d --build
+> ```
+> Os scripts em `scripts/` já executam o Compose a partir de um diretório neutro com caminhos explícitos,
+> então funcionam mesmo a partir da pasta original.
+
 Os containers `api` e `web` rodam com filesystem somente leitura, `no-new-privileges`, todas as capabilities
 removidas e usuários não-root. O Nginx adiciona cabeçalhos de segurança (CSP, HSTS, `X-Frame-Options: DENY`,
 `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `COOP`) e faz proxy de `/api/` para a API.
@@ -342,6 +354,10 @@ chmod +x scripts/backup.sh scripts/restore.sh
   religa os serviços e, se existir o `forge-dpkeys-*.tar.gz` correspondente, restaura as chaves e reinicia a
   API.
 - Guarde os backups em local seguro: eles contêm dados pessoais e segredos da aplicação.
+- As chaves de Data Protection são exportadas/restauradas em base64 pelo `exec` (a API roda com
+  filesystem read-only e `/tmp` em `tmpfs`, onde `docker cp` não enxerga arquivos), e o dump é enviado ao
+  PostgreSQL pela entrada padrão — assim os scripts funcionam também com espaços ou `%` no caminho.
+- O endpoint de saúde é exposto pelo Nginx em `http://localhost:8080/health` (proxy para a API).
 
 ---
 
@@ -453,6 +469,9 @@ O workflow `.github/workflows/ci.yml` executa em cada push/PR para `main`:
   nos dias escolhidos e se o horário atual está dentro da janela de envio.
 - **Link de pagamento não confirma**: confirme `ASAAS_API_KEY`, `ASAAS_BASE_URL` e o webhook com o token
   correto; use **Atualizar** nos detalhes da mensalidade para sincronizar o pagamento manualmente.
+- **`docker compose` falha com `invalid URL escape "% a"`**: o diretório atual contém `%`. Use o junction
+  descrito na seção [Subindo com Docker](#subindo-com-docker-recomendado) ou execute os scripts de
+  `scripts/`, que já contornam o problema.
 - **Porta 8080 ocupada**: altere `WEB_PORT` no `.env` e recrie os containers.
 - **Login bloqueado**: após 5 tentativas erradas a conta fica bloqueada por 15 minutos; aguarde ou redefina a
   senha com outro administrador em Configurações → Equipe.
