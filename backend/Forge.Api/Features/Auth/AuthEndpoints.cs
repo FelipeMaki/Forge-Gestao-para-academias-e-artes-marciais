@@ -67,7 +67,7 @@ public static class AuthEndpoints
             AppDbContext db) =>
         {
             var email = Input.Clean(request.Email)?.ToLowerInvariant();
-            if (email is null || string.IsNullOrWhiteSpace(request.Password))
+            if (email is null || email.Length > 254 || string.IsNullOrWhiteSpace(request.Password) || request.Password.Length > 128)
             {
                 return ApiResults.BadRequest("Informe e-mail e senha.");
             }
@@ -75,12 +75,16 @@ public static class AuthEndpoints
             var user = await userManager.FindByEmailAsync(email);
             if (user is null || !user.IsActive)
             {
+                audit.Add(db, "auth.login_failed", "User", user is null ? email : user.Id, new { email, reason = user is null ? "unknown_user" : "inactive" });
+                await db.SaveChangesAsync();
                 return ApiResults.Unauthorized("E-mail ou senha inválidos.");
             }
 
             var result = await signInManager.PasswordSignInAsync(user, request.Password, isPersistent: true, lockoutOnFailure: true);
             if (result.IsLockedOut)
             {
+                audit.Add(db, "auth.login_locked", "User", user.Id, new { email = user.Email });
+                await db.SaveChangesAsync();
                 return Results.Json(
                     new { message = "Conta temporariamente bloqueada por tentativas inválidas. Tente novamente em 15 minutos." },
                     statusCode: StatusCodes.Status423Locked);
@@ -88,6 +92,8 @@ public static class AuthEndpoints
 
             if (!result.Succeeded)
             {
+                audit.Add(db, "auth.login_failed", "User", user.Id, new { email = user.Email, reason = "invalid_password" });
+                await db.SaveChangesAsync();
                 return ApiResults.Unauthorized("E-mail ou senha inválidos.");
             }
 
@@ -130,6 +136,11 @@ public static class AuthEndpoints
                 return ApiResults.BadRequest("Informe a senha atual e a nova senha.");
             }
 
+            if (request.CurrentPassword.Length > 128 || request.NewPassword.Length > 128)
+            {
+                return ApiResults.BadRequest("A senha deve ter no máximo 128 caracteres.");
+            }
+
             if (request.CurrentPassword == request.NewPassword)
             {
                 return ApiResults.BadRequest("A nova senha precisa ser diferente da senha atual.");
@@ -147,11 +158,13 @@ public static class AuthEndpoints
 
             user.MustChangePassword = false;
             await userManager.UpdateAsync(user);
+            // Rotate the security stamp so any other cookie minted with the old password stops working immediately.
+            await userManager.UpdateSecurityStampAsync(user);
             await signInManager.RefreshSignInAsync(user);
             audit.Add(db, "auth.change_password", "User", user.Id);
             await db.SaveChangesAsync();
             return Results.Ok(new { message = "Senha alterada com sucesso." });
-        }).RequireAuthorization();
+        }).RequireAuthorization().RequireRateLimiting("sensitive");
 
         var users = app.MapGroup("/api/users").WithTags("Usuários").RequireAuthorization("AdminOnly");
 
@@ -186,7 +199,7 @@ public static class AuthEndpoints
             var fullName = Input.Clean(request.FullName);
             var email = Input.Clean(request.Email)?.ToLowerInvariant();
             var role = NormalizeRole(request.Role);
-            if (fullName is null || fullName.Length < 3)
+            if (fullName is null || fullName.Length < 3 || fullName.Length > 160)
             {
                 return ApiResults.BadRequest("Informe o nome completo.");
             }
@@ -201,7 +214,7 @@ public static class AuthEndpoints
                 return ApiResults.BadRequest("Perfil inválido. Use Admin ou Reception.");
             }
 
-            if (string.IsNullOrWhiteSpace(request.Password))
+            if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length > 128)
             {
                 return ApiResults.BadRequest("Informe uma senha inicial.");
             }
@@ -243,7 +256,7 @@ public static class AuthEndpoints
                 mustChangePassword = user.MustChangePassword,
                 createdAt = user.CreatedAt,
             });
-        });
+        }).RequireRateLimiting("sensitive");
 
         users.MapPut("/{id:guid}", async (
             Guid id,
@@ -261,7 +274,7 @@ public static class AuthEndpoints
 
             var fullName = Input.Clean(request.FullName);
             var role = NormalizeRole(request.Role);
-            if (fullName is null || fullName.Length < 3)
+            if (fullName is null || fullName.Length < 3 || fullName.Length > 160)
             {
                 return ApiResults.BadRequest("Informe o nome completo.");
             }
@@ -329,7 +342,7 @@ public static class AuthEndpoints
                 return ApiResults.NotFound("Usuário não encontrado.");
             }
 
-            if (string.IsNullOrWhiteSpace(request.NewPassword))
+            if (string.IsNullOrWhiteSpace(request.NewPassword) || request.NewPassword.Length > 128)
             {
                 return ApiResults.BadRequest("Informe a nova senha.");
             }
@@ -351,7 +364,7 @@ public static class AuthEndpoints
             audit.Add(db, "user.reset_password", "User", user.Id);
             await db.SaveChangesAsync();
             return Results.Ok(new { message = "Senha redefinida. O usuário deverá trocá-la no próximo acesso." });
-        });
+        }).RequireRateLimiting("sensitive");
 
         return app;
     }

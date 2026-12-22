@@ -58,7 +58,7 @@ public static partial class SettingsEndpoints
             }
 
             var email = Input.Clean(request.Email);
-            if (email is not null && !Input.IsValidEmail(email))
+            if (email is not null && (!Input.IsValidEmail(email) || email.Length > 254))
             {
                 return ApiResults.BadRequest("Informe um e-mail válido ou deixe em branco.");
             }
@@ -66,6 +66,18 @@ public static partial class SettingsEndpoints
             if (request.DefaultDueDay is < 1 or > 31)
             {
                 return ApiResults.BadRequest("O dia de vencimento padrão deve estar entre 1 e 31.");
+            }
+
+            var state = Input.Clean(request.State)?.ToUpperInvariant();
+            if (Input.Clean(request.LegalName) is { Length: > 160 } ||
+                Input.Clean(request.Document) is { Length: > 32 } ||
+                Input.Clean(request.Phone) is { Length: > 40 } ||
+                Input.Clean(request.Address) is { Length: > 240 } ||
+                Input.Clean(request.City) is { Length: > 120 } ||
+                (state is not null && (state.Length != 2 || !state.All(char.IsLetter))) ||
+                Input.Clean(request.ZipCode) is { Length: > 16 })
+            {
+                return ApiResults.BadRequest("Verifique os dados da academia: algum campo excedeu o tamanho máximo.");
             }
 
             var gym = await db.GymSettings.FirstAsync();
@@ -76,7 +88,7 @@ public static partial class SettingsEndpoints
             gym.Email = email;
             gym.Address = Input.Clean(request.Address);
             gym.City = Input.Clean(request.City);
-            gym.State = Input.Clean(request.State)?.ToUpperInvariant();
+            gym.State = state;
             gym.ZipCode = Input.Clean(request.ZipCode);
             gym.DefaultDueDay = request.DefaultDueDay;
             gym.UpdatedAt = clock.UtcNow;

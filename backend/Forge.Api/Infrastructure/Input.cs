@@ -39,7 +39,7 @@ public static partial class Input
     }
 
     public static bool IsValidEmail(string? value) =>
-        !string.IsNullOrWhiteSpace(value) && EmailPattern().IsMatch(value.Trim());
+        !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= 254 && EmailPattern().IsMatch(value.Trim());
 
     public static bool IsValidReferenceMonth(string? value) =>
         !string.IsNullOrWhiteSpace(value) &&

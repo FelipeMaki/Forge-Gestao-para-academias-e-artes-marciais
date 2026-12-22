@@ -6,13 +6,14 @@ namespace Forge.Api.Infrastructure;
 /// <summary>
 /// Double-submit cookie CSRF protection for the cookie-authenticated SPA API.
 /// Webhooks are intentionally exempt because they are authenticated by provider signatures.
+/// When a browser sends Origin/Referer on a mutating request, the origin must match the request host.
 /// </summary>
 public sealed class CsrfMiddleware(RequestDelegate next)
 {
     public const string CookieName = "forge_csrf";
     public const string HeaderName = "X-CSRF-Token";
 
-    public async Task InvokeAsync(HttpContext context)
+    public async Task InvokeAsync(HttpContext context, AppOptions options)
     {
         var path = context.Request.Path;
         var isApi = path.StartsWithSegments("/api");
@@ -34,7 +35,7 @@ public sealed class CsrfMiddleware(RequestDelegate next)
                 context.Response.Cookies.Append(CookieName, token, new CookieOptions
                 {
                     HttpOnly = false,
-                    Secure = context.Request.IsHttps,
+                    Secure = IsSecureCookie(context, options),
                     SameSite = SameSiteMode.Strict,
                     Path = "/",
                     IsEssential = true,
@@ -50,12 +51,65 @@ public sealed class CsrfMiddleware(RequestDelegate next)
 
         if (string.IsNullOrEmpty(cookie) || string.IsNullOrEmpty(header) || !FixedTimeEquals(cookie, header))
         {
-            context.Response.StatusCode = StatusCodes.Status403Forbidden;
-            await context.Response.WriteAsJsonAsync(new { message = "Token de segurança ausente ou inválido. Recarregue a página e tente novamente." });
+            await RejectAsync(context, "Token de segurança ausente ou inválido. Recarregue a página e tente novamente.");
+            return;
+        }
+
+        if (!HasValidOrigin(context))
+        {
+            await RejectAsync(context, "Origem da requisição não permitida.");
             return;
         }
 
         await next(context);
+    }
+
+    private static bool IsSecureCookie(HttpContext context, AppOptions options) => options.CookieSecure switch
+    {
+        CookieSecureMode.Always => true,
+        CookieSecureMode.None => false,
+        _ => context.Request.IsHttps,
+    };
+
+    private static bool HasValidOrigin(HttpContext context)
+    {
+        var origin = context.Request.Headers.Origin.ToString();
+        if (!string.IsNullOrEmpty(origin) && !MatchesRequestOrigin(context, origin))
+        {
+            return false;
+        }
+
+        var referer = context.Request.Headers.Referer.ToString();
+        if (!string.IsNullOrEmpty(referer) && !MatchesRequestOrigin(context, referer))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool MatchesRequestOrigin(HttpContext context, string value)
+    {
+        if (string.Equals(value, "null", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        var host = context.Request.Host;
+        return host.HasValue &&
+               string.Equals(uri.Scheme, context.Request.Scheme, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(uri.Authority, host.Value, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task RejectAsync(HttpContext context, string message)
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await context.Response.WriteAsJsonAsync(new { message });
     }
 
     private static string CreateToken() =>

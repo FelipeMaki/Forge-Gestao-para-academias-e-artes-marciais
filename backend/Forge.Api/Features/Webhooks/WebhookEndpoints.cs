@@ -8,19 +8,25 @@ namespace Forge.Api.Features.Webhooks;
 
 public static class WebhookEndpoints
 {
+    private const int AsaasPayloadLimitBytes = 256_000;
+    private const int WhatsAppPayloadLimitBytes = 512_000;
+
     public static IEndpointRouteBuilder MapWebhookEndpoints(this IEndpointRouteBuilder app)
     {
-        var webhooks = app.MapGroup("/api/webhooks").WithTags("Webhooks").AllowAnonymous();
+        var webhooks = app.MapGroup("/api/webhooks")
+            .WithTags("Webhooks")
+            .AllowAnonymous()
+            .RequireRateLimiting("webhooks");
 
         webhooks.MapPost("/payments/asaas", async (HttpContext context, BillingService billing) =>
         {
-            string rawBody;
-            using (var reader = new StreamReader(context.Request.Body, Encoding.UTF8))
+            var (rawBody, tooLarge) = await RequestReader.ReadTextBoundedAsync(context.Request, AsaasPayloadLimitBytes);
+            if (tooLarge)
             {
-                rawBody = await reader.ReadToEndAsync(context.RequestAborted);
+                return ApiResults.PayloadTooLarge();
             }
 
-            if (string.IsNullOrWhiteSpace(rawBody) || rawBody.Length > 256_000)
+            if (string.IsNullOrWhiteSpace(rawBody))
             {
                 return ApiResults.BadRequest("Payload inválido.");
             }
@@ -57,13 +63,13 @@ public static class WebhookEndpoints
 
         webhooks.MapPost("/whatsapp", async (HttpContext context, WhatsAppService whatsApp) =>
         {
-            string rawBody;
-            using (var reader = new StreamReader(context.Request.Body, Encoding.UTF8))
+            var (rawBody, tooLarge) = await RequestReader.ReadTextBoundedAsync(context.Request, WhatsAppPayloadLimitBytes);
+            if (tooLarge)
             {
-                rawBody = await reader.ReadToEndAsync(context.RequestAborted);
+                return ApiResults.PayloadTooLarge();
             }
 
-            if (string.IsNullOrWhiteSpace(rawBody) || rawBody.Length > 512_000)
+            if (string.IsNullOrWhiteSpace(rawBody))
             {
                 return ApiResults.BadRequest("Payload inválido.");
             }

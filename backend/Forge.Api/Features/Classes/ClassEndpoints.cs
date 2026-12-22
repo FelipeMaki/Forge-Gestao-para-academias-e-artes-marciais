@@ -294,6 +294,16 @@ public static class ClassEndpoints
             return "A capacidade deve estar entre 1 e 200 alunos.";
         }
 
+        if (Input.Clean(request.Room) is { Length: > 80 })
+        {
+            return "A sala deve ter no máximo 80 caracteres.";
+        }
+
+        if (Input.Clean(request.Notes) is { Length: > 2000 })
+        {
+            return "As observações devem ter no máximo 2000 caracteres.";
+        }
+
         if (request.Capacity < existingEnrollments)
         {
             return $"A capacidade não pode ser menor que os {existingEnrollments} alunos já matriculados.";

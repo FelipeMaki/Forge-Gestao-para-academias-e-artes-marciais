@@ -29,7 +29,10 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
-      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      # A API só confia em X-Forwarded-* vindos destas redes (o proxy Nginx da stack).
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16,127.0.0.1/8,::1/128}"
+      # always (HTTPS atrás de proxy), none ou same-as-request (padrão)
+      COOKIE_SECURE: "${COOKIE_SECURE:-same-as-request}"
       ConnectionStrings__Default: "Host=db;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
       DATA_PROTECTION_KEYS_PATH: /app/keys
     volumes:

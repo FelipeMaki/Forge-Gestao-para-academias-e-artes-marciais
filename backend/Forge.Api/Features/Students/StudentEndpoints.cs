@@ -94,7 +94,7 @@ public static class StudentEndpoints
         group.MapPost("", async (StudentRequest request, AppDbContext db, AuditService audit, IAppClock clock) =>
         {
             var defaultDueDay = await db.GymSettings.Select(g => g.DefaultDueDay).FirstOrDefaultAsync();
-            var error = Validate(request, out var normalizedPhone, out var normalizedEmail, out var dueDay, defaultDueDay);
+            var error = Validate(request, clock.Today, out var normalizedPhone, out var normalizedEmail, out var dueDay, defaultDueDay);
             if (error is not null)
             {
                 return ApiResults.BadRequest(error);
@@ -179,7 +179,7 @@ public static class StudentEndpoints
             }
 
             var defaultDueDay = await db.GymSettings.Select(g => g.DefaultDueDay).FirstOrDefaultAsync();
-            var error = Validate(request, out var normalizedPhone, out var normalizedEmail, out var dueDay, defaultDueDay);
+            var error = Validate(request, clock.Today, out var normalizedPhone, out var normalizedEmail, out var dueDay, defaultDueDay);
             if (error is not null)
             {
                 return ApiResults.BadRequest(error);
@@ -376,7 +376,7 @@ public static class StudentEndpoints
         }
     }
 
-    private static string? Validate(StudentRequest request, out string? normalizedPhone, out string? normalizedEmail, out int dueDay, int defaultDueDay)
+    private static string? Validate(StudentRequest request, DateOnly today, out string? normalizedPhone, out string? normalizedEmail, out int dueDay, int defaultDueDay)
     {
         normalizedPhone = null;
         normalizedEmail = Input.Clean(request.Email)?.ToLowerInvariant();
@@ -394,14 +394,50 @@ public static class StudentEndpoints
             return "Informe um telefone brasileiro válido com DDD.";
         }
 
-        if (normalizedEmail is not null && !Input.IsValidEmail(normalizedEmail))
+        if (normalizedEmail is not null && (!Input.IsValidEmail(normalizedEmail) || normalizedEmail.Length > 160))
         {
             return "Informe um e-mail válido ou deixe em branco.";
+        }
+
+        if (Input.Clean(request.Address) is { Length: > 240 })
+        {
+            return "O endereço deve ter no máximo 240 caracteres.";
+        }
+
+        if (Input.Clean(request.GuardianName) is { Length: > 160 })
+        {
+            return "O nome do responsável deve ter no máximo 160 caracteres.";
+        }
+
+        if (Input.Clean(request.Notes) is { Length: > 2000 })
+        {
+            return "As observações devem ter no máximo 2000 caracteres.";
         }
 
         if (!string.IsNullOrWhiteSpace(request.GuardianPhone) && Input.NormalizePhone(request.GuardianPhone) is null)
         {
             return "Informe um telefone de responsável válido.";
+        }
+
+        if (request.BirthDate is not null &&
+            (request.BirthDate > today || request.BirthDate < new DateOnly(1900, 1, 1)))
+        {
+            return "Informe uma data de nascimento válida.";
+        }
+
+        if (request.Modalities is not null && request.Modalities.Any(m => Input.Clean(m.Graduation) is { Length: > 80 }))
+        {
+            return "A graduação deve ter no máximo 80 caracteres.";
+        }
+
+        if (request.PlanStartDate is not null && request.PlanStartDate < new DateOnly(2000, 1, 1))
+        {
+            return "Informe uma data de início de plano válida.";
+        }
+
+        if (request.PlanStartDate is not null && request.PlanStartDate > today.AddYears(1))
+        {
+            return "A data de início do plano não pode estar tão distante no futuro.";
         }
 
         if (!Enum.IsDefined(request.Status))
@@ -437,6 +473,11 @@ public static class StudentEndpoints
         var cleaned = items.Select(i => new StudentModalityInput(
             i.ModalityId,
             string.IsNullOrWhiteSpace(i.Graduation) ? null : i.Graduation.Trim())).ToList();
+        if (cleaned.Any(i => i.Graduation is { Length: > 80 }))
+        {
+            return (cleaned, "A graduação deve ter no máximo 80 caracteres.");
+        }
+
         return (cleaned, null);
     }
 

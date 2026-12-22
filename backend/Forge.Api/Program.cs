@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Forge.Api.Data;
 using Forge.Api.Domain;
@@ -17,9 +19,11 @@ using Forge.Api.Infrastructure;
 using Forge.Api.Integrations.Payments;
 using Forge.Api.Integrations.WhatsApp;
 using Forge.Api.Services;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -29,23 +33,52 @@ var isTesting = builder.Environment.IsEnvironment("Testing");
 // ---------------------------------------------------------------------------
 // Database
 // ---------------------------------------------------------------------------
-if (isTesting)
+// Testing hosts use an isolated in-memory store unless a real PostgreSQL connection string is supplied
+// (integration tests run against PostgreSQL to exercise migrations, JSONB and relational constraints).
+// The configuration is read when the DbContext is resolved because test hosts apply their overrides
+// while the host is being built (after this top-level code has already executed).
+var inMemoryTestDatabaseName = $"forge-tests-{Guid.NewGuid():N}";
+builder.Services.AddDbContext<AppDbContext>((sp, options) =>
 {
-    // Each host gets an isolated in-memory store so parallel test factories never share state.
-    var testDatabaseName = $"forge-tests-{Guid.NewGuid():N}";
-    builder.Services.AddDbContext<AppDbContext>(options => options.UseInMemoryDatabase(testDatabaseName));
-}
-else
-{
-    var connectionString = config.GetConnectionString("Default") ?? config["CONNECTION_STRING"];
+    var c = sp.GetRequiredService<IConfiguration>();
+    var environment = sp.GetRequiredService<IHostEnvironment>();
+    var connectionString = c.GetConnectionString("Default") ?? c["CONNECTION_STRING"];
+    if (environment.IsEnvironment("Testing") && string.IsNullOrWhiteSpace(connectionString))
+    {
+        options.UseInMemoryDatabase(inMemoryTestDatabaseName);
+        return;
+    }
+
     if (string.IsNullOrWhiteSpace(connectionString))
     {
         throw new InvalidOperationException("ConnectionStrings__Default não configurada.");
     }
 
-    builder.Services.AddDbContext<AppDbContext>(options =>
-        options.UseNpgsql(connectionString, npgsql => npgsql.EnableRetryOnFailure(5, TimeSpan.FromSeconds(5), null)));
-}
+    options.UseNpgsql(connectionString, npgsql => npgsql.EnableRetryOnFailure(5, TimeSpan.FromSeconds(5), null));
+});
+
+// Forwarded headers are only trusted from explicitly configured proxies (TRUSTED_PROXIES, comma-separated IPs/CIDRs).
+// The container stack sets it to the private Docker networks; outside of them, X-Forwarded-* is ignored.
+builder.Services.AddOptions<ForwardedHeadersOptions>()
+    .Configure<IConfiguration>((options, c) =>
+    {
+        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+        options.ForwardLimit = 1;
+        options.KnownProxies.Clear();
+        options.KnownIPNetworks.Clear();
+        foreach (var entry in (c["TRUSTED_PROXIES"] ?? string.Empty)
+                     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (IPAddress.TryParse(entry, out var address))
+            {
+                options.KnownProxies.Add(address);
+            }
+            else if (System.Net.IPNetwork.TryParse(entry, out var network))
+            {
+                options.KnownIPNetworks.Add(network);
+            }
+        }
+    });
 
 // ---------------------------------------------------------------------------
 // Options (bound from environment variables / appsettings)
@@ -65,6 +98,7 @@ builder.Services.AddSingleton(sp =>
         SeedDemoData = GetBool(c, "SEED_DEMO_DATA", false),
         AutomationIntervalSeconds = GetInt(c, "AUTOMATION_INTERVAL_SECONDS", 60),
         PaymentReconcileMinutes = GetInt(c, "PAYMENT_RECONCILE_MINUTES", 5),
+        CookieSecure = AppOptions.ParseCookieSecure(c["COOKIE_SECURE"]),
     };
 });
 builder.Services.AddSingleton(sp =>
@@ -141,7 +175,6 @@ builder.Services.ConfigureApplicationCookie(options =>
     options.Cookie.Name = "forge_auth";
     options.Cookie.HttpOnly = true;
     options.Cookie.SameSite = SameSiteMode.Strict;
-    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
     options.ExpireTimeSpan = TimeSpan.FromHours(8);
     options.SlidingExpiration = true;
     options.Events.OnRedirectToLogin = context =>
@@ -155,6 +188,16 @@ builder.Services.ConfigureApplicationCookie(options =>
         return Task.CompletedTask;
     };
 });
+builder.Services.AddOptions<CookieAuthenticationOptions>(IdentityConstants.ApplicationScheme)
+    .Configure<IConfiguration>((options, c) =>
+    {
+        options.Cookie.SecurePolicy = AppOptions.ParseCookieSecure(c["COOKIE_SECURE"]) switch
+        {
+            CookieSecureMode.Always => CookieSecurePolicy.Always,
+            CookieSecureMode.None => CookieSecurePolicy.None,
+            _ => CookieSecurePolicy.SameAsRequest,
+        };
+    });
 builder.Services.Configure<SecurityStampValidatorOptions>(options =>
 {
     options.ValidationInterval = TimeSpan.FromSeconds(30);
@@ -170,15 +213,35 @@ builder.Services.AddAuthorization(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddPolicy("auth", context => RateLimitPartition.GetFixedWindowLimiter(
-        partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        factory: _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = 20,
-            Window = TimeSpan.FromMinutes(1),
-            QueueLimit = 0,
-            AutoReplenishment = true,
-        }));
+    options.OnRejected = async (context, token) =>
+    {
+        var response = context.HttpContext.Response;
+        var retryAfterSeconds = context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter)
+            ? Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds))
+            : 60;
+        response.StatusCode = StatusCodes.Status429TooManyRequests;
+        response.Headers.RetryAfter = retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+        response.ContentType = "application/json; charset=utf-8";
+        await response.WriteAsJsonAsync(
+            new { code = "rate_limited", message = "Muitas requisições. Aguarde alguns instantes e tente novamente." },
+            token);
+    };
+
+    static RateLimitPartition<string> FixedWindow(HttpContext context, int permitLimit) =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: RateLimitClientKey(context),
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = permitLimit,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            });
+
+    options.AddPolicy("auth", context => FixedWindow(context, 20));
+    options.AddPolicy("sensitive", context => FixedWindow(context, 20));
+    options.AddPolicy("public", context => FixedWindow(context, 60));
+    options.AddPolicy("webhooks", context => FixedWindow(context, 120));
 });
 
 builder.Services.ConfigureHttpJsonOptions(options =>
@@ -186,6 +249,10 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
 });
+
+// Surface malformed JSON, invalid enums and bad query/route values as BadHttpRequestException
+// so the error middleware answers every invalid request with the same JSON envelope.
+builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
 
 var app = builder.Build();
 
@@ -195,7 +262,7 @@ var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    if (isTesting)
+    if (db.Database.IsInMemory())
     {
         await db.Database.EnsureCreatedAsync();
     }
@@ -210,6 +277,8 @@ using (var scope = app.Services.CreateScope())
 // ---------------------------------------------------------------------------
 // Pipeline
 // ---------------------------------------------------------------------------
+app.UseForwardedHeaders();
+
 app.Use(async (context, next) =>
 {
     try
@@ -220,12 +289,25 @@ app.Use(async (context, next) =>
     {
         // Client disconnected; nothing to write.
     }
+    catch (BadHttpRequestException ex)
+    {
+        // Malformed JSON, invalid enum values and oversized bodies surface as 400/413 instead of 500.
+        app.Logger.LogWarning(ex, "Requisição inválida em {Method} {Path}", context.Request.Method, context.Request.Path);
+        if (!context.Response.HasStarted)
+        {
+            context.Response.StatusCode = ex.StatusCode;
+            context.Response.ContentType = "application/json; charset=utf-8";
+            var message = ex.StatusCode == StatusCodes.Status413PayloadTooLarge
+                ? "Requisição muito grande."
+                : "Dados da requisição inválidos.";
+            await context.Response.WriteAsJsonAsync(new { message });
+        }
+    }
     catch (Exception ex)
     {
         app.Logger.LogError(ex, "Erro não tratado em {Method} {Path}", context.Request.Method, context.Request.Path);
         if (!context.Response.HasStarted)
         {
-            context.Response.Clear();
             context.Response.StatusCode = StatusCodes.Status500InternalServerError;
             context.Response.ContentType = "application/json; charset=utf-8";
             await context.Response.WriteAsJsonAsync(new { message = "Erro interno do servidor. Tente novamente em instantes." });
@@ -233,8 +315,11 @@ app.Use(async (context, next) =>
     }
 });
 
+app.UseMiddleware<SecurityHeadersMiddleware>();
+app.UseMiddleware<RequestBodyLimitMiddleware>();
 app.UseMiddleware<CsrfMiddleware>();
 app.UseAuthentication();
+app.UseMiddleware<AccountStateMiddleware>();
 app.UseAuthorization();
 app.UseRateLimiter();
 
@@ -267,5 +352,13 @@ static int GetInt(IConfiguration configuration, string key, int fallback) =>
 
 static bool GetBool(IConfiguration configuration, string key, bool fallback) =>
     bool.TryParse(configuration[key], out var value) ? value : fallback;
+
+// Rate limit partitions combine the authenticated user (when available) with the client IP.
+static string RateLimitClientKey(HttpContext context)
+{
+    var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    var userId = context.User.GetUserId();
+    return userId is null ? ip : $"{userId.Value:N}:{ip}";
+}
 
 public partial class Program;

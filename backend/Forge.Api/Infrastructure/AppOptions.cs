@@ -27,6 +27,13 @@ public sealed class WhatsAppOptions
         !string.IsNullOrWhiteSpace(WebhookVerifyToken);
 }
 
+public enum CookieSecureMode
+{
+    SameAsRequest,
+    Always,
+    None,
+}
+
 public sealed class AppOptions
 {
     public string PublicAppUrl { get; init; } = "http://localhost:8080";
@@ -37,4 +44,16 @@ public sealed class AppOptions
     public bool SeedDemoData { get; init; }
     public int AutomationIntervalSeconds { get; init; } = 60;
     public int PaymentReconcileMinutes { get; init; } = 5;
+    public CookieSecureMode CookieSecure { get; init; } = CookieSecureMode.SameAsRequest;
+
+    /// <summary>
+    /// Parses COOKIE_SECURE: "always" forces Secure cookies (HTTPS production behind a proxy),
+    /// "none" disables it, anything else keeps the request scheme ("same-as-request").
+    /// </summary>
+    public static CookieSecureMode ParseCookieSecure(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "always" or "true" => CookieSecureMode.Always,
+        "none" or "never" or "false" => CookieSecureMode.None,
+        _ => CookieSecureMode.SameAsRequest,
+    };
 }

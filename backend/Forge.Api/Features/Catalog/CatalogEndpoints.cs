@@ -142,18 +142,14 @@ public static partial class CatalogEndpoints
 
         instructors.MapPost("", async (InstructorRequest request, AppDbContext db, AuditService audit) =>
         {
-            var name = Input.Clean(request.Name);
-            if (name is null || name.Length < 3)
+            var error = ValidateInstructor(request);
+            if (error is not null)
             {
-                return ApiResults.BadRequest("Informe o nome do instrutor.");
+                return ApiResults.BadRequest(error);
             }
 
+            var name = Input.Clean(request.Name)!;
             var email = Input.Clean(request.Email);
-            if (email is not null && !Input.IsValidEmail(email))
-            {
-                return ApiResults.BadRequest("Informe um e-mail válido ou deixe em branco.");
-            }
-
             var instructor = new Instructor
             {
                 Name = name,
@@ -175,18 +171,14 @@ public static partial class CatalogEndpoints
                 return ApiResults.NotFound("Instrutor não encontrado.");
             }
 
-            var name = Input.Clean(request.Name);
-            if (name is null || name.Length < 3)
+            var error = ValidateInstructor(request);
+            if (error is not null)
             {
-                return ApiResults.BadRequest("Informe o nome do instrutor.");
+                return ApiResults.BadRequest(error);
             }
 
+            var name = Input.Clean(request.Name)!;
             var email = Input.Clean(request.Email);
-            if (email is not null && !Input.IsValidEmail(email))
-            {
-                return ApiResults.BadRequest("Informe um e-mail válido ou deixe em branco.");
-            }
-
             instructor.Name = name;
             instructor.Phone = string.IsNullOrWhiteSpace(request.Phone) ? null : Input.NormalizePhone(request.Phone) ?? Input.Clean(request.Phone);
             instructor.Email = email;
@@ -233,14 +225,41 @@ public static partial class CatalogEndpoints
             return "Informe um nome de plano entre 2 e 120 caracteres.";
         }
 
+        if (Input.Clean(request.Description) is { Length: > 500 })
+        {
+            return "A descrição do plano deve ter no máximo 500 caracteres.";
+        }
+
         if (request.MonthlyPrice <= 0 || request.MonthlyPrice > 50000m)
         {
-            return "Informe um valor mensal maior que zero.";
+            return "Informe um valor mensal maior que zero e menor ou igual a 50.000.";
         }
 
         if (decimal.Round(request.MonthlyPrice, 2) != request.MonthlyPrice)
         {
             return "O valor mensal deve ter no máximo duas casas decimais.";
+        }
+
+        return null;
+    }
+
+    private static string? ValidateInstructor(InstructorRequest request)
+    {
+        var name = Input.Clean(request.Name);
+        if (name is null || name.Length < 3 || name.Length > 160)
+        {
+            return "Informe o nome do instrutor.";
+        }
+
+        var email = Input.Clean(request.Email);
+        if (email is not null && (!Input.IsValidEmail(email) || email.Length > 254))
+        {
+            return "Informe um e-mail válido ou deixe em branco.";
+        }
+
+        if (Input.Clean(request.Phone) is { Length: > 40 })
+        {
+            return "Informe um telefone válido.";
         }
 
         return null;

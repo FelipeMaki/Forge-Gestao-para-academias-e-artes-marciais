@@ -24,6 +24,9 @@ public static class ApiResults
 
     public static IResult ServiceUnavailable(string message) =>
         Results.Json(new { message }, statusCode: StatusCodes.Status503ServiceUnavailable);
+
+    public static IResult PayloadTooLarge(string message = "Requisição muito grande.") =>
+        Results.Json(new { message }, statusCode: StatusCodes.Status413PayloadTooLarge);
 }
 
 public static class ClaimsPrincipalExtensions

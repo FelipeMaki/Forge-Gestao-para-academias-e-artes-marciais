@@ -161,9 +161,15 @@ public static class InvoiceEndpoints
                 return ApiResults.NotFound("Mensalidade não encontrada.");
             }
 
-            if (request.PaidDate is not null && request.PaidDate > clock.Today.AddDays(1))
+            if (request.PaidDate is not null &&
+                (request.PaidDate > clock.Today.AddDays(1) || request.PaidDate < new DateOnly(2000, 1, 1)))
             {
-                return ApiResults.BadRequest("A data de pagamento não pode estar no futuro.");
+                return ApiResults.BadRequest("Informe uma data de pagamento válida.");
+            }
+
+            if (request.Notes is not null && request.Notes.Trim().Length > 500)
+            {
+                return ApiResults.BadRequest("As observações devem ter no máximo 500 caracteres.");
             }
 
             try
@@ -332,7 +338,7 @@ public static class InvoiceEndpoints
             }
 
             return Results.Redirect(payment.CheckoutUrl, permanent: false);
-        }).AllowAnonymous().WithTags("Público");
+        }).AllowAnonymous().WithTags("Público").RequireRateLimiting("public");
 
         return app;
     }
