@@ -24,6 +24,7 @@ tipografia **Barlow Condensed** (títulos) + **Inter** (texto).
 - [Backup e restauração](#backup-e-restauração)
 - [Testes, lint e CI](#testes-lint-e-ci)
 - [Segurança e integridade](#segurança-e-integridade)
+- [Checklist de produção](#checklist-de-produção)
 - [Estrutura do repositório](#estrutura-do-repositório)
 - [Solução de problemas](#solução-de-problemas)
 
@@ -37,7 +38,7 @@ tipografia **Barlow Condensed** (títulos) + **Inter** (texto).
 | API | .NET 10 (ASP.NET Core Minimal APIs), Entity Framework Core 10, Npgsql, ASP.NET Identity |
 | Banco | PostgreSQL 18 (relacional + colunas **JSONB** para payloads de auditoria, webhooks, pagamentos e WhatsApp) |
 | Produção | Docker Compose: `web` (Nginx unprivileged), `api` (.NET runtime não-root, filesystem read-only) e `db` (PostgreSQL) |
-| Testes | Backend: xUnit + `WebApplicationFactory`; Front-end: Vitest + Testing Library |
+| Testes | Backend: xUnit + `WebApplicationFactory` (InMemory e PostgreSQL real); Front-end: Vitest + Testing Library; E2E: smoke em Node 24 e Playwright |
 
 Não há banco NoSQL nem Redis: a fila de lembretes do WhatsApp e o controle de idempotência de webhooks usam
 o próprio PostgreSQL. Os dados não relacionais (payloads recebidos/enviados) ficam em colunas `jsonb`.
@@ -163,7 +164,7 @@ npm run dev            # http://localhost:5173, proxy /api -> http://localhost:5
 ```
 
 Scripts do front-end: `npm run dev`, `npm run typecheck`, `npm run lint`, `npm run test`, `npm run test:watch`,
-`npm run build`.
+`npm run build`, `npm run e2e` e `npm run e2e:install` (Playwright).
 
 ---
 
@@ -202,6 +203,8 @@ Arquivo `.env` na raiz (veja `.env.example`). Segredos nunca são exibidos na in
 | `DEMO_RECEPTION_EMAIL`, `DEMO_RECEPTION_PASSWORD` | Usuário demo da recepção (somente com `SEED_DEMO_DATA=true` e senha preenchida) | `recepcao@forge.local` / vazio |
 | `PUBLIC_APP_URL` | URL pública HTTPS usada em links de retorno, link de pagamento e webhooks | `http://localhost:8080` |
 | `APP_TIMEZONE` | Fuso para regras de negócio e exibição | `America/Sao_Paulo` |
+| `TRUSTED_PROXIES` | Redes/IPs confiáveis para `X-Forwarded-For`/`X-Forwarded-Proto` (CIDRs separados por vírgula); fora delas os cabeçalhos são ignorados | Redes privadas + loopback |
+| `COOKIE_SECURE` | `Secure` nos cookies de sessão/CSRF: `always` (atrás de HTTPS), `none` ou `same-as-request` | `same-as-request` |
 | `AUTOMATION_INTERVAL_SECONDS` | Intervalo do worker de automação | `60` |
 | `PAYMENT_RECONCILE_MINUTES` | Intervalo de reconciliação de checkouts pendentes | `5` |
 | `PAYMENT_CHECKOUT_EXPIRY_MINUTES` | Validade dos links de pagamento | `1440` |
@@ -363,13 +366,16 @@ chmod +x scripts/backup.sh scripts/restore.sh
 
 ## Testes, lint e CI
 
+### Testes automatizados
+
 ```powershell
-# Backend (25 testes: autenticação, CSRF, lockout, rate limit, permissões, alunos/turmas, cobrança,
-# webhooks Asaas, WhatsApp, automação, dashboard, gateways e validade de payloads)
+# Backend: 42 testes + 6 de integração PostgreSQL (48 no total quando FORGE_TEST_POSTGRES está definido).
+# Cobre autenticação, CSRF, lockout, rate limit, limites de corpo, permissões, alunos/turmas, cobrança,
+# webhooks Asaas, WhatsApp, automação, dashboard, gateways e validade de payloads.
 cd backend\Forge.Api.Tests
 dotnet test
 
-# Front-end (34 testes: helpers de formato, política/gerador de senha, cliente HTTP/CSRF, LoginPage,
+# Front-end (37 testes: helpers de formato, política/gerador de senha, cliente HTTP/CSRF, LoginPage,
 # SettingsPage e abas)
 cd ..\..\frontend
 npm run typecheck
@@ -378,37 +384,187 @@ npm run test
 npm run build
 ```
 
+| Suíte | Comando | Testes | Dependências |
+| --- | --- | --- | --- |
+| Backend (xUnit + InMemory) | `dotnet test` em `backend/Forge.Api.Tests` | 42 (+6 de integração ignorados sem banco) | Nenhuma |
+| Integração PostgreSQL | `FORGE_TEST_POSTGRES=... dotnet test` | 6 (total 48) | PostgreSQL 18 com permissão de `CREATE DATABASE` |
+| Front-end (Vitest) | `npm run test` em `frontend` | 37 | Nenhuma (jsdom) |
+| Smoke da API | `node scripts/e2e/smoke.mjs` | 12 etapas | Stack em execução |
+| Navegador (Playwright) | `npm run e2e` em `frontend` | 7 (1 é ignorado sem a recepção existente) | Stack em execução + Chromium |
+
+### Testes de integração com PostgreSQL real
+
+Os testes marcados com `[PostgresFact]` validam as migrações EF Core (inclusive alinhamento entre snapshot e modelo),
+round-trip e operadores JSONB, índices únicos/filtrados, chaves estrangeiras (restrição, inserção e cascata),
+precisão de `numeric(10,2)` e idempotência concorrente do webhook Asaas. Cada teste cria um banco descartável
+`forge_it_<guid>` no servidor apontado por `FORGE_TEST_POSTGRES` e o remove ao final (encerrando sessões
+remanescentes).
+
+```powershell
+# Exemplo com um PostgreSQL descartável em Docker
+docker run --rm -d --name forge-pg-test -e POSTGRES_USER=forge -e POSTGRES_PASSWORD=forge_test_2026 -e POSTGRES_DB=postgres -p 55432:5432 postgres:18-alpine
+cd backend\Forge.Api.Tests
+$env:FORGE_TEST_POSTGRES = 'Host=localhost;Port=55432;Database=postgres;Username=forge;Password=forge_test_2026'
+dotnet test
+docker stop forge-pg-test
+```
+
+Sem `FORGE_TEST_POSTGRES`, os 6 testes de integração são reportados como ignorados e o restante roda normalmente.
+No CI, um service container `postgres:18-alpine` é usado para executá-los.
+
+### Smoke test da API
+
+O script `scripts/e2e/smoke.mjs` (Node 24, sem dependências) exercita a stack em execução com cookies manuais e
+CSRF: SPA e deep-link pelo Nginx, `/health` e cabeçalhos de segurança, rotas protegidas, CSRF/Origin, login do
+administrador (incluindo troca de senha obrigatória), catálogo, ciclo de vida de aluno, permissões da recepção,
+criação/troca de senha/desativação de recepção temporária com revogação imediata, webhooks inválidos/malformados/
+grandes, link público de pagamento sem vazar `Referer` e logout. As variáveis seguem o mesmo contrato do Playwright:
+
+```powershell
+$env:E2E_BASE_URL = 'http://localhost:8080'
+$env:E2E_ADMIN_EMAIL = 'admin@forge.local'
+$env:E2E_ADMIN_PASSWORD = '<senha-atual-do-admin>'
+$env:E2E_ADMIN_NEW_PASSWORD = '<nova-senha>'            # só se o admin exigir troca
+$env:E2E_RECEPTION_EMAIL = 'recepcao@forge.local'       # opcional
+$env:E2E_RECEPTION_PASSWORD = '<senha-atual-da-recepcao>'
+$env:E2E_ASAAS_WEBHOOK_TOKEN = '<token>'                # opcional (testa JSON malformado -> 400)
+$env:E2E_WHATSAPP_APP_SECRET = '<app-secret>'           # opcional (testa JSON malformado -> 400)
+node scripts/e2e/smoke.mjs
+```
+
+Sem `E2E_RECEPTION_*`, o script cria uma recepção temporária via API, troca a senha e a desativa ao final.
+`E2E_ADMIN_EMAIL` e `E2E_ADMIN_PASSWORD` são obrigatórias.
+
+### E2E no navegador (Playwright)
+
+A suíte em `frontend/e2e/` roda contra a stack já em execução (`http://localhost:8080` por padrão), em Chromium
+com viewport desktop 1440×900 e cenário mobile 390×844, locale `pt-BR` e fuso `America/Sao_Paulo`:
+
+- `auth.spec.ts`: redirecionamento de rotas protegidas, validação de login, cookie `forge_auth` (`HttpOnly`,
+  `SameSite=Strict`, ilegível por JavaScript), navegação do administrador e logout.
+- `settings.spec.ts`: criação/edição de modalidade e plano (incluindo moeda `123,45` → `199,90`).
+- `students.spec.ts`: cadastro completo, busca por e-mail, ficha, edição e inativação (com limpeza via API em caso
+  de falha).
+- `team-password.spec.ts`: administrador cria recepção temporária, primeiro acesso vai para `/alterar-senha`, API
+  responde `403 password_change_required`, troca de senha, restrições de recepção e revogação imediata ao desativar
+  o usuário.
+- `reception.spec.ts`: usuário de recepção existente opera o sistema sem Configurações (ignorado se
+  `E2E_RECEPTION_*` não for informado).
+- `mobile.spec.ts`: menu lateral em diálogo, alunos em cards, troca de senha, logout e ausência de overflow
+  horizontal.
+
+```powershell
+cd frontend
+npm ci
+npm run e2e:install       # baixa o Chromium do Playwright
+$env:E2E_ADMIN_EMAIL = 'admin@forge.local'
+$env:E2E_ADMIN_PASSWORD = '<senha-atual-do-admin>'
+$env:E2E_RECEPTION_EMAIL = 'recepcao@forge.local'       # opcional
+$env:E2E_RECEPTION_PASSWORD = '<senha-atual-da-recepcao>'
+npm run e2e
+```
+
+Contrato de ambiente: `E2E_ADMIN_EMAIL` e `E2E_ADMIN_PASSWORD` são obrigatórias; `E2E_RECEPTION_EMAIL` e
+`E2E_RECEPTION_PASSWORD` devem ser informadas juntas (ou nenhuma) e a conta precisa estar ativa e sem troca de senha
+pendente — a recepção demo criada com `SEED_DEMO_DATA=true` atende. `E2E_BASE_URL` permite apontar para outra URL. A
+suíte usa `workers: 1` por causa do rate limit de autenticação e do estado compartilhado do catálogo; o relatório HTML
+fica em `frontend/playwright-report/` e os artefatos de falha em `frontend/test-results/` (ambos ignorados pelo Git).
+Os testes criam dados únicos por execução e desativam usuários/alunos temporários; modalidades e planos criados
+permanecem no catálogo por não haver endpoint de exclusão.
+
+### CI e verificações de segurança
+
 O workflow `.github/workflows/ci.yml` executa em cada push/PR para `main`:
 
-- **Backend**: restore, build em Release (warnings são erros), testes e verificação de pacotes NuGet
-  vulneráveis (`dotnet list package --vulnerable --include-transitive`).
+- **Backend**: restore, build em Release (warnings são erros), testes e verificação de pacotes NuGet vulneráveis
+  (`dotnet list package --vulnerable --include-transitive`).
+- **PostgreSQL integration**: service container `postgres:18-alpine` e a suíte completa com `FORGE_TEST_POSTGRES`,
+  cobrindo migrações, JSONB, constraints e concorrência.
 - **Front-end**: `npm ci`, `npm audit --audit-level=high`, lint, typecheck, testes e build.
+- **End-to-end**: sobe a stack com `docker compose up -d --build` usando um `.env` descartável (admin e recepção
+  demo, segredos fictícios), aguarda `/health`, executa `scripts/e2e/smoke.mjs`, instala o Chromium e roda
+  `npm run e2e`; publica o relatório do Playwright como artefato e derruba os containers ao final.
+- **Secret scan (gitleaks)**: instala o binário v8.30.1 com verificação de checksum e varre todo o histórico Git
+  (`gitleaks git --log-opts="--all"`).
+- **Config scan (Trivy)**: analisa Dockerfiles e arquivos de infraestrutura (`scan-type: config`), falha em achados
+  `HIGH`/`CRITICAL` e envia o SARIF ao GitHub Code Scanning.
+- **CodeQL**: análise semântica de `csharp` (build manual do backend) e `javascript-typescript`, com envio dos
+  resultados ao Code Scanning.
 - **Docker**: validação de `docker-compose.yml` com `docker compose config`.
+
+O CodeQL usa o Code Scanning do GitHub (disponível em repositórios públicos ou privados com GitHub Advanced
+Security). O Dependabot (`.github/dependabot.yml`) abre atualizações semanais para NuGet, npm, imagens Docker e
+GitHub Actions. A política de reporte de vulnerabilidades está em [SECURITY.md](SECURITY.md).
 
 ---
 
 ## Segurança e integridade
 
-- **Autenticação**: cookie `forge_auth` (`HttpOnly`, `SameSite=Strict`, expiração deslizante de 8h, `Secure`
-  automático sob HTTPS) via ASP.NET Identity; endpoints protegidos pela política de fallback (exigem usuário
-  autenticado).
-- **CSRF**: middleware double-submit — cookie `forge_csrf` + cabeçalho `X-CSRF-Token` em toda requisição
-  mutante; o cliente busca `/api/auth/csrf` automaticamente.
+- **Autenticação**: cookie `forge_auth` (`HttpOnly`, `SameSite=Strict`, expiração deslizante de 8h; `Secure`
+  controlado por `COOKIE_SECURE`, padrão `same-as-request`) via ASP.NET Identity; endpoints protegidos pela política
+  de fallback (exigem usuário autenticado).
+- **CSRF**: middleware double-submit — cookie `forge_csrf` + cabeçalho `X-CSRF-Token` em toda requisição mutante
+  autenticada; quando o navegador envia `Origin`/`Referer`, a origem precisa bater com o host da requisição. O
+  cliente busca `/api/auth/csrf` automaticamente.
 - **Senhas**: política forte (12+, maiúscula, minúscula, número, símbolo, 5 caracteres distintos), hash do
-  Identity, bloqueio de 5 tentativas por 15 minutos e rate limit de 20 tentativas de login por minuto por IP.
-- **Sessões**: alteração de perfil ou desativação de usuário rotaciona o security stamp (invalida cookies
-  antigos em até 30s); redefinição de senha encerra sessões antigas; renomear a si mesmo não derruba a própria
-  sessão.
+  Identity e bloqueio de 5 tentativas por 15 minutos. Alterar a própria senha rotaciona o security stamp e renova o
+  cookie; a troca obrigatória do primeiro acesso é imposta pelo servidor.
+- **Sessões e revogação imediata**: o `AccountStateMiddleware` consulta o estado da conta no PostgreSQL a cada
+  requisição autenticada (1 query): conta inativa responde `401 account_inactive`; security stamp divergente (mudança
+  de perfil, redefinição de senha, desativação) responde `401 session_revoked`, com logout do cookie; enquanto
+  `MustChangePassword` estiver ativo, a API só permite `/api/auth/session`, `/api/auth/csrf`, `/api/auth/logout` e
+  `/api/auth/change-password`, respondendo `403 password_change_required` no restante. Renomear a si mesmo não
+  derruba a própria sessão.
+- **Rate limit**: janelas fixas de 1 minuto por cliente (IP, ou usuário + IP quando autenticado): `auth` e
+  `sensitive` 20/min, `public` 60/min e `webhooks` 120/min. Excedentes recebem `429` com `Retry-After` e corpo JSON
+  `{ "code": "rate_limited" }`.
+- **Erros e limites de corpo**: JSON malformado, enum inválido e query/rota inválidos viram `400` no mesmo envelope
+  JSON de erro; APIs limitam o corpo a 64 KB e webhooks a 512 KB (inclusive com `Content-Length` antecipado) com
+  `413`, além de leitura limitada no provedor (Asaas 256.000 bytes, WhatsApp 512.000 bytes). O Nginx também limita
+  `/api/` a 1 MB e `/api/public/pay/` a 16 KB.
+- **Proxy reverso confiável**: `X-Forwarded-For`/`X-Forwarded-Proto` só são aceitos de `TRUSTED_PROXIES`; o Nginx
+  é a única borda exposta.
 - **Autorização**: políticas `AdminOnly` e `AdminOrReception` por endpoint; recepção não acessa configurações,
   equipe, auditoria, cancelamentos ou estornos.
 - **Auditoria**: ações sensíveis gravadas com usuário, IP, timestamp e detalhes em JSONB.
 - **Segredos**: somente em variáveis de ambiente; `.env` fora do Git; respostas de configurações expõem apenas
-  indicadores de presença, nunca os valores.
-- **Webhooks**: Asaas valida `asaas-access-token` com comparação em tempo constante; WhatsApp valida
-  `X-Hub-Signature-256` (HMAC-SHA256) sobre o corpo bruto; ambos são idempotentes.
-- **Cabeçalhos e containers**: CSP restritiva, HSTS, `nosniff`, `X-Frame-Options: DENY`, containers não-root,
-  filesystem read-only, `cap_drop: ALL` e `no-new-privileges`.
-- **Dependências**: auditoria de NuGet e npm (local e no CI).
+  indicadores de presença, nunca os valores. O token do webhook Asaas é comparado em tempo constante.
+- **Webhooks**: Asaas valida `asaas-access-token`; WhatsApp valida `X-Hub-Signature-256` (HMAC-SHA256) sobre o
+  corpo bruto; ambos são idempotentes com eventos processados em `ProcessedWebhookEvents`.
+- **Cabeçalhos e containers**: o Nginx centraliza uma única versão dos cabeçalhos de segurança (CSP, HSTS,
+  `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin` e `no-referrer` no link
+  público `/api/public/pay/`, `Permissions-Policy` e COOP), removendo os cabeçalhos duplicados da API. Containers
+  não-root, filesystem read-only, `cap_drop: ALL` e `no-new-privileges`.
+- **Dependências e código**: auditoria de NuGet e npm, gitleaks (segredos no histórico), Trivy (configuração de
+  Dockerfiles e infraestrutura), CodeQL (C# e TypeScript/JavaScript) e Dependabot semanal.
+
+---
+
+## Checklist de produção
+
+- [ ] **HTTPS obrigatório**: publique atrás de um proxy reverso TLS (Caddy, Traefik, Nginx ou balanceador da nuvem)
+  apontando para `WEB_PORT`, defina `PUBLIC_APP_URL=https://...` e `COOKIE_SECURE=always`. Não exponha a API
+  diretamente.
+- [ ] **Proxy confiável**: ajuste `TRUSTED_PROXIES` para apenas a rede/IP do seu proxy reverso (CIDRs separados por
+  vírgula); fora dela, `X-Forwarded-*` é ignorado.
+- [ ] **Segredos fortes e exclusivos**: gere `POSTGRES_PASSWORD`, `ADMIN_INITIAL_PASSWORD` e tokens de webhook
+  aleatórios (ex.: 32+ caracteres). Nunca reutilize os valores do `.env.example` nem versione o `.env`.
+- [ ] **Primeiro acesso**: mantenha `ADMIN_FORCE_PASSWORD_CHANGE=true` até trocar a senha inicial do administrador e
+  não deixe `SEED_DEMO_DATA=true` em produção (`DEMO_RECEPTION_PASSWORD` vazio).
+- [ ] **Integrações**: use chaves de produção do Asaas (`ASAAS_BASE_URL=https://api.asaas.com/v3`) e
+  credenciais/template aprovado do WhatsApp; cadastre os webhooks com os tokens corretos e valide o recebimento real.
+- [ ] **Banco**: não publique a porta do PostgreSQL (o compose já não a expõe), use o volume persistente
+  `forge_pgdata` e monitore espaço em disco.
+- [ ] **Backups**: agende `scripts/backup.ps1`/`scripts/backup.sh`, teste periodicamente `restore` e guarde cópias
+  fora do servidor (os arquivos contêm dados pessoais e chaves).
+- [ ] **Observabilidade**: monitore `GET /health` e os logs dos containers; acompanhe falhas de webhook e a fila de
+  lembretes em Configurações → WhatsApp/Pagamentos.
+- [ ] **Atualizações**: mantenha imagens base, pacotes NuGet/npm e GitHub Actions atualizados (Dependabot) e revise os
+  alertas do Code Scanning/Trivy.
+- [ ] **Auditoria e acessos**: use contas individuais (sem compartilhar senha), desative imediatamente quem sair e
+  revise periodicamente Configurações → Auditoria.
+- [ ] **Validação pós-deploy**: rode `scripts/e2e/smoke.mjs` (e, se desejado, o Playwright em ambiente de
+  homologação) contra a URL pública antes de liberar o uso.
 
 ---
 
@@ -418,19 +574,26 @@ O workflow `.github/workflows/ci.yml` executa em cada push/PR para `main`:
 .
 ├── .env.example                 # modelo de variáveis de ambiente
 ├── docker-compose.yml           # db + api + web com volumes persistentes
-├── scripts/                     # backup e restauração (sh e ps1)
-├── .github/workflows/ci.yml     # integração contínua
+├── SECURITY.md                  # política de reporte de vulnerabilidades
+├── scripts/
+│   ├── backup/restore (sh e ps1)
+│   └── e2e/smoke.mjs            # smoke test da API (Node 24, sem dependências)
+├── .github/
+│   ├── dependabot.yml           # atualizações semanais de dependências
+│   └── workflows/ci.yml         # integração contínua e verificações de segurança
 ├── backend/
 │   ├── Forge.Api/               # API .NET 10 (Minimal APIs, EF Core, Identity, integrações)
 │   │   ├── Data/                # AppDbContext, migrações e seed
 │   │   ├── Domain/              # entidades
 │   │   ├── Features/            # endpoints: Auth, Catalog, Students, Classes, Billing, Dashboard, Settings, Webhooks
-│   │   ├── Infrastructure/      # opções, relógio, CSRF, auditoria, validação
+│   │   ├── Infrastructure/      # opções, relógio, CSRF, limites, revogação de sessão, auditoria, validação
 │   │   ├── Integrations/        # AsaasPaymentGateway, MetaWhatsAppGateway
 │   │   └── Services/            # BillingService, WhatsAppService, worker de automação
-│   └── Forge.Api.Tests/         # testes xUnit (WebApplicationFactory + InMemory DB)
+│   └── Forge.Api.Tests/         # xUnit (WebApplicationFactory + InMemory) e testes [PostgresFact]
 └── frontend/
     ├── nginx.conf               # proxy /api, SPA fallback, cabeçalhos de segurança
+    ├── playwright.config.ts     # configuração da suíte de navegador
+    ├── e2e/                     # specs Playwright (auth, settings, students, team-password, reception, mobile)
     └── src/
         ├── auth/                # AuthProvider, contexto e hook
         ├── components/          # AppShell, modais, UI e seções de Configurações
@@ -475,3 +638,9 @@ O workflow `.github/workflows/ci.yml` executa em cada push/PR para `main`:
 - **Porta 8080 ocupada**: altere `WEB_PORT` no `.env` e recrie os containers.
 - **Login bloqueado**: após 5 tentativas erradas a conta fica bloqueada por 15 minutos; aguarde ou redefina a
   senha com outro administrador em Configurações → Equipe.
+- **Playwright não encontra o Chromium**: rode `cd frontend; npm run e2e:install` (ou
+  `npx playwright install --with-deps chromium` no Linux).
+- **Testes PostgreSQL ignorados**: defina `FORGE_TEST_POSTGRES` com uma connection string com permissão de
+  `CREATE DATABASE`, conforme a seção [Testes, lint e CI](#testes-lint-e-ci).
+- **`429 rate_limited` ao testar localmente**: as janelas são de 1 minuto por cliente; aguarde o `Retry-After` ou
+  reinicie a API para zerar os contadores em memória.
