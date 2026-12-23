@@ -37,6 +37,10 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
         builder.Entity<GymSettings>(e =>
         {
             e.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            e.Property(x => x.PixKeyType).HasMaxLength(16);
+            e.Property(x => x.PixKey).HasMaxLength(120);
+            e.Property(x => x.PixHolderName).HasMaxLength(25);
+            e.Property(x => x.PixCity).HasMaxLength(15);
             e.Property(x => x.DefaultDueDay).HasDefaultValue(10);
         });
 
@@ -119,9 +123,6 @@ public class AppDbContext(DbContextOptions<AppDbContext> options)
         builder.Entity<Payment>(e =>
         {
             e.Property(x => x.Amount).HasPrecision(10, 2);
-            e.Property(x => x.RawData).HasColumnType("jsonb");
-            e.HasIndex(x => x.PublicToken).IsUnique().HasFilter("\"PublicToken\" IS NOT NULL");
-            e.HasIndex(x => x.ProviderCheckoutId);
             e.HasOne(x => x.Invoice).WithMany(i => i.Payments).HasForeignKey(x => x.InvoiceId).OnDelete(DeleteBehavior.Cascade);
         });
 

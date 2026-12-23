@@ -10,7 +10,7 @@ import { ApiError } from '../lib/api';
 const HIGHLIGHTS = [
   { icon: Users, title: 'Alunos e planos', text: 'Cadastro completo, modalidades e histórico de cada aluno.' },
   { icon: CalendarDays, title: 'Turmas e horários', text: 'Organize aulas, vagas e matrículas por modalidade.' },
-  { icon: ReceiptText, title: 'Mensalidades em dia', text: 'Cobranças, pagamentos presenciais e links Pix ou cartão.' },
+  { icon: ReceiptText, title: 'Mensalidades em dia', text: 'Cobranças com QR Code Pix, registro de pagamentos e lembretes pelo WhatsApp.' },
   { icon: MessageCircle, title: 'Lembretes no WhatsApp', text: 'Avisos automáticos de vencimento pela API oficial da Meta.' },
 ];
 

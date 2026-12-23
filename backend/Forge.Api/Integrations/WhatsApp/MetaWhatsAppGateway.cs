@@ -20,25 +20,34 @@ public sealed class MetaWhatsAppGateway(
         var client = CreateClient();
         var to = message.ToPhone.TrimStart('+');
 
-        var components = new List<object>
+        string? mediaId = null;
+        if (message.HeaderImagePng is { Length: > 0 })
         {
-            new
-            {
-                type = "body",
-                parameters = message.BodyParameters.Select(p => new { type = "text", text = p }).ToArray(),
-            },
-        };
+            mediaId = await UploadMediaAsync(client, message.HeaderImagePng, ct);
+        }
 
-        if (!string.IsNullOrWhiteSpace(message.ButtonUrlParameter))
+        var components = new List<object>();
+        if (!string.IsNullOrWhiteSpace(mediaId))
         {
             components.Add(new
             {
-                type = "button",
-                sub_type = "url",
-                index = "0",
-                parameters = new[] { new { type = "text", text = message.ButtonUrlParameter } },
+                type = "header",
+                parameters = new[]
+                {
+                    new
+                    {
+                        type = "image",
+                        image = new { id = mediaId },
+                    },
+                },
             });
         }
+
+        components.Add(new
+        {
+            type = "body",
+            parameters = message.BodyParameters.Select(p => new { type = "text", text = p }).ToArray(),
+        });
 
         var payload = new
         {
@@ -107,6 +116,39 @@ public sealed class MetaWhatsAppGateway(
         {
             return new WhatsAppConnectionResult(false, null, null, "Não foi possível conectar ao serviço da Meta.");
         }
+    }
+
+    private async Task<string> UploadMediaAsync(HttpClient client, byte[] pngBytes, CancellationToken ct)
+    {
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent("whatsapp"), "messaging_product");
+        using var file = new ByteArrayContent(pngBytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        form.Add(file, "file", $"pix-{Guid.NewGuid():N}.png");
+
+        using var response = await client.PostAsync(
+            $"{GraphBaseUrl}/{options.ApiVersion}/{options.PhoneNumberId}/media", form, ct);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new WhatsAppGatewayException(ExtractError(body, "A Meta recusou o upload do QR Code Pix."));
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var id = document.RootElement.TryGetProperty("id", out var idElement) ? idElement.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(id))
+            {
+                return id;
+            }
+        }
+        catch (JsonException)
+        {
+            // Fall through to the standard error below.
+        }
+
+        throw new WhatsAppGatewayException("A Meta não retornou o identificador da mídia enviada.");
     }
 
     private HttpClient CreateClient()

@@ -19,7 +19,6 @@ public static class InvoiceEndpoints
         invoices.MapGet("", async (
             AppDbContext db,
             IAppClock clock,
-            AppOptions appOptions,
             string? search,
             string? status,
             string? month,
@@ -78,7 +77,7 @@ public static class InvoiceEndpoints
 
             return Results.Ok(new
             {
-                items = items.Select(i => ToListDto(i, today, now, appOptions.PublicAppUrl)),
+                items = items.Select(i => ToListDto(i, today)),
                 total,
                 page = currentPage,
                 pageSize = size,
@@ -112,20 +111,17 @@ public static class InvoiceEndpoints
             });
         });
 
-        invoices.MapGet("/{id:guid}", async (Guid id, AppDbContext db, IAppClock clock, AppOptions appOptions) =>
+        invoices.MapGet("/{id:guid}", async (Guid id, AppDbContext db, IAppClock clock, PixService pixService) =>
         {
             var invoice = await LoadInvoiceAsync(db, id);
             return invoice is null
                 ? ApiResults.NotFound("Mensalidade não encontrada.")
-                : Results.Ok(ToDetailDto(invoice, clock.Today, clock.UtcNow, appOptions.PublicAppUrl));
+                : Results.Ok(await ToDetailDtoAsync(db, invoice, clock.Today, pixService));
         });
 
         invoices.MapPost("/generate", async (
             GenerateInvoicesRequest request,
-            BillingService billing,
-            AppDbContext db,
-            IAppClock clock,
-            AppOptions appOptions) =>
+            BillingService billing) =>
         {
             try
             {
@@ -150,10 +146,11 @@ public static class InvoiceEndpoints
         invoices.MapPost("/{id:guid}/pay", async (
             Guid id,
             PayInvoiceRequest request,
+            ClaimsPrincipal principal,
             AppDbContext db,
             BillingService billing,
             IAppClock clock,
-            AppOptions appOptions) =>
+            PixService pixService) =>
         {
             var invoice = await LoadInvoiceAsync(db, id, tracking: true);
             if (invoice is null)
@@ -174,7 +171,7 @@ public static class InvoiceEndpoints
 
             try
             {
-                await billing.RecordManualPaymentAsync(invoice, request.Method, request.PaidDate, request.Notes);
+                await billing.RecordManualPaymentAsync(invoice, request.Method, request.PaidDate, request.Notes, principal.GetUserId());
             }
             catch (BillingException ex)
             {
@@ -182,32 +179,7 @@ public static class InvoiceEndpoints
             }
 
             var updated = await LoadInvoiceAsync(db, id);
-            return Results.Ok(ToDetailDto(updated!, clock.Today, clock.UtcNow, appOptions.PublicAppUrl));
-        }).RequireAuthorization("AdminOrReception");
-
-        invoices.MapPost("/{id:guid}/checkout", async (
-            Guid id,
-            ClaimsPrincipal principal,
-            AppDbContext db,
-            BillingService billing,
-            IAppClock clock,
-            AppOptions appOptions) =>
-        {
-            var invoice = await db.Invoices.Include(i => i.Student).FirstOrDefaultAsync(i => i.Id == id);
-            if (invoice is null)
-            {
-                return ApiResults.NotFound("Mensalidade não encontrada.");
-            }
-
-            try
-            {
-                var payment = await billing.CreateOrReplaceCheckoutAsync(invoice, invoice.Student, principal.GetUserId());
-                return Results.Ok(ToCheckoutDto(payment, appOptions.PublicAppUrl));
-            }
-            catch (BillingException ex)
-            {
-                return ApiResults.BadRequest(ex.Message);
-            }
+            return Results.Ok(await ToDetailDtoAsync(db, updated!, clock.Today, pixService));
         }).RequireAuthorization("AdminOrReception");
 
         invoices.MapPost("/{id:guid}/cancel", async (
@@ -215,7 +187,7 @@ public static class InvoiceEndpoints
             AppDbContext db,
             BillingService billing,
             IAppClock clock,
-            AppOptions appOptions) =>
+            PixService pixService) =>
         {
             var invoice = await LoadInvoiceAsync(db, id, tracking: true);
             if (invoice is null)
@@ -233,7 +205,7 @@ public static class InvoiceEndpoints
             }
 
             var updated = await LoadInvoiceAsync(db, id);
-            return Results.Ok(ToDetailDto(updated!, clock.Today, clock.UtcNow, appOptions.PublicAppUrl));
+            return Results.Ok(await ToDetailDtoAsync(db, updated!, clock.Today, pixService));
         }).RequireAuthorization("AdminOnly");
 
         invoices.MapPost("/{id:guid}/whatsapp-reminder", async (
@@ -241,7 +213,8 @@ public static class InvoiceEndpoints
             ClaimsPrincipal principal,
             AppDbContext db,
             WhatsAppService whatsApp,
-            IAppClock clock) =>
+            IAppClock clock,
+            PixService pixService) =>
         {
             var invoice = await db.Invoices.Include(i => i.Student).FirstOrDefaultAsync(i => i.Id == id);
             if (invoice is null)
@@ -252,11 +225,22 @@ public static class InvoiceEndpoints
             try
             {
                 var message = await whatsApp.QueueManualReminderAsync(invoice, invoice.Student, principal.GetUserId());
+                message = await whatsApp.SendQueuedMessageAsync(message.Id);
+                var text = message.Status switch
+                {
+                    WhatsAppMessageStatus.Sent or WhatsAppMessageStatus.Delivered or WhatsAppMessageStatus.Read =>
+                        "Cobrança enviada pelo WhatsApp.",
+                    WhatsAppMessageStatus.Failed =>
+                        "Não foi possível enviar a cobrança pelo WhatsApp: " + (message.ErrorMessage ?? "falha na integração."),
+                    _ => "A cobrança não pôde ser enviada agora e ficou na fila para nova tentativa.",
+                };
                 return Results.Ok(new
                 {
-                    message = "Lembrete colocado na fila de envio. O status será atualizado em instantes.",
+                    message = text,
                     messageId = message.Id,
                     status = message.Status,
+                    errorMessage = message.ErrorMessage,
+                    sentAt = message.SentAt,
                     createdAt = message.CreatedAt,
                 });
             }
@@ -268,38 +252,12 @@ public static class InvoiceEndpoints
 
         var payments = app.MapGroup("/api/payments").WithTags("Pagamentos").RequireAuthorization();
 
-        payments.MapPost("/{id:guid}/sync", async (
+        payments.MapPost("/{id:guid}/undo", async (
             Guid id,
             AppDbContext db,
             BillingService billing,
             IAppClock clock,
-            AppOptions appOptions) =>
-        {
-            var invoiceId = await db.Payments.Where(p => p.Id == id).Select(p => (Guid?)p.InvoiceId).FirstOrDefaultAsync();
-            if (invoiceId is null)
-            {
-                return ApiResults.NotFound("Pagamento não encontrado.");
-            }
-
-            try
-            {
-                await billing.SyncPaymentAsync(id);
-            }
-            catch (BillingException ex)
-            {
-                return ApiResults.BadRequest(ex.Message);
-            }
-
-            var invoice = await LoadInvoiceAsync(db, invoiceId.Value);
-            return Results.Ok(ToDetailDto(invoice!, clock.Today, clock.UtcNow, appOptions.PublicAppUrl));
-        }).RequireAuthorization("AdminOrReception");
-
-        payments.MapPost("/{id:guid}/refund", async (
-            Guid id,
-            AppDbContext db,
-            BillingService billing,
-            IAppClock clock,
-            AppOptions appOptions) =>
+            PixService pixService) =>
         {
             var payment = await db.Payments.Include(p => p.Invoice).FirstOrDefaultAsync(p => p.Id == id);
             if (payment is null)
@@ -309,7 +267,7 @@ public static class InvoiceEndpoints
 
             try
             {
-                await billing.RefundPaymentAsync(payment);
+                await billing.UndoPaymentAsync(payment);
             }
             catch (BillingException ex)
             {
@@ -317,28 +275,8 @@ public static class InvoiceEndpoints
             }
 
             var invoice = await LoadInvoiceAsync(db, payment.InvoiceId);
-            return Results.Ok(ToDetailDto(invoice!, clock.Today, clock.UtcNow, appOptions.PublicAppUrl));
+            return Results.Ok(await ToDetailDtoAsync(db, invoice!, clock.Today, pixService));
         }).RequireAuthorization("AdminOnly");
-
-        app.MapGet("/api/public/pay/{token}", async (string token, AppDbContext db, IAppClock clock) =>
-        {
-            if (string.IsNullOrWhiteSpace(token) || token.Length is < 16 or > 80)
-            {
-                return UnavailablePaymentPage();
-            }
-
-            var payment = await db.Payments.AsNoTracking()
-                .Include(p => p.Invoice)
-                .FirstOrDefaultAsync(p => p.PublicToken == token);
-            if (payment is null || payment.Status != PaymentStatus.Pending || payment.Invoice.Status != InvoiceStatus.Pending ||
-                string.IsNullOrWhiteSpace(payment.CheckoutUrl) ||
-                (payment.ExpiresAt is not null && payment.ExpiresAt <= clock.UtcNow))
-            {
-                return UnavailablePaymentPage();
-            }
-
-            return Results.Redirect(payment.CheckoutUrl, permanent: false);
-        }).AllowAnonymous().WithTags("Público").RequireRateLimiting("public");
 
         return app;
     }
@@ -358,36 +296,8 @@ public static class InvoiceEndpoints
         return query.FirstOrDefaultAsync(i => i.Id == id);
     }
 
-    private static IResult UnavailablePaymentPage() => Results.Content(
-        """
-        <!doctype html>
-        <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Pagamento indisponível | Forge</title>
-        <style>body{font-family:system-ui,sans-serif;background:#14161a;color:#f6f4ef;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:440px;padding:32px;text-align:center}h1{font-size:24px;margin:0 0 12px}p{color:#b9b3a8;line-height:1.5}</style>
-        </head><body><main><h1>Este link de pagamento não está mais disponível.</h1>
-        <p>Ele pode ter expirado ou a mensalidade já foi regularizada. Fale com a recepção da Forge para gerar uma nova cobrança.</p></main></body></html>
-        """,
-        "text/html; charset=utf-8",
-        statusCode: StatusCodes.Status404NotFound);
-
-    private static object ToCheckoutDto(Payment p, string publicAppUrl) => new
+    private static object ToListDto(Invoice invoice, DateOnly today)
     {
-        paymentId = p.Id,
-        checkoutId = p.ProviderCheckoutId,
-        provider = p.Provider,
-        status = p.Status,
-        checkoutUrl = p.CheckoutUrl,
-        publicUrl = string.IsNullOrWhiteSpace(p.PublicToken) ? null : $"{publicAppUrl.TrimEnd('/')}/api/public/pay/{p.PublicToken}",
-        expiresAt = p.ExpiresAt,
-        createdAt = p.CreatedAt,
-    };
-
-    private static object ToListDto(Invoice invoice, DateOnly today, DateTimeOffset now, string publicAppUrl)
-    {
-        var activeCheckout = invoice.Payments
-            .Where(p => p.Source == PaymentSource.Online && p.Status == PaymentStatus.Pending && !string.IsNullOrWhiteSpace(p.CheckoutUrl))
-            .OrderByDescending(p => p.CreatedAt)
-            .FirstOrDefault();
         var confirmed = invoice.Payments
             .Where(p => p.Status == PaymentStatus.Confirmed)
             .OrderByDescending(p => p.PaidAt ?? p.CreatedAt)
@@ -410,15 +320,12 @@ public static class InvoiceEndpoints
             paidAt = invoice.PaidAt,
             paymentMethod = invoice.PaymentMethod,
             createdAt = invoice.CreatedAt,
-            activeCheckout = activeCheckout is null ? null : ToCheckoutDto(activeCheckout, publicAppUrl),
             confirmedPayment = confirmed is null ? null : new
             {
                 id = confirmed.Id,
                 method = confirmed.Method,
-                source = confirmed.Source,
                 paidAt = confirmed.PaidAt,
                 amount = confirmed.Amount,
-                providerPaymentId = confirmed.ProviderPaymentId,
             },
             remindersCount = invoice.WhatsAppMessages.Count(m => m.Status != WhatsAppMessageStatus.Cancelled),
             lastReminderAt = lastReminder?.CreatedAt,
@@ -426,17 +333,38 @@ public static class InvoiceEndpoints
         };
     }
 
-    private static object ToDetailDto(Invoice invoice, DateOnly today, DateTimeOffset now, string publicAppUrl)
+    private static async Task<object> ToDetailDtoAsync(
+        AppDbContext db,
+        Invoice invoice,
+        DateOnly today,
+        PixService pixService)
     {
-        var activeCheckout = invoice.Payments
-            .Where(p => p.Source == PaymentSource.Online && p.Status == PaymentStatus.Pending && !string.IsNullOrWhiteSpace(p.CheckoutUrl))
-            .OrderByDescending(p => p.CreatedAt)
-            .FirstOrDefault();
+        var gym = await db.GymSettings.AsNoTracking().FirstOrDefaultAsync();
+        var pixConfigured = PixService.IsConfigured(gym);
+        object? pix = null;
+        if (invoice.Status == InvoiceStatus.Pending && pixConfigured && gym is not null)
+        {
+            try
+            {
+                var payload = pixService.BuildPayload(gym, invoice.Amount, PixService.TxIdForInvoice(invoice.Id));
+                pix = new
+                {
+                    payload,
+                    qrCodeDataUrl = pixService.ToDataUrl(payload),
+                };
+            }
+            catch (InvalidOperationException)
+            {
+                pix = null;
+            }
+        }
+
         var confirmed = invoice.Payments
             .Where(p => p.Status == PaymentStatus.Confirmed)
             .OrderByDescending(p => p.PaidAt ?? p.CreatedAt)
             .FirstOrDefault();
         var lastReminder = invoice.WhatsAppMessages.OrderByDescending(m => m.CreatedAt).FirstOrDefault();
+
         return new
         {
             id = invoice.Id,
@@ -454,15 +382,14 @@ public static class InvoiceEndpoints
             paymentMethod = invoice.PaymentMethod,
             notes = invoice.Notes,
             createdAt = invoice.CreatedAt,
-            activeCheckout = activeCheckout is null ? null : ToCheckoutDto(activeCheckout, publicAppUrl),
+            pixConfigured,
+            pix,
             confirmedPayment = confirmed is null ? null : new
             {
                 id = confirmed.Id,
                 method = confirmed.Method,
-                source = confirmed.Source,
                 paidAt = confirmed.PaidAt,
                 amount = confirmed.Amount,
-                providerPaymentId = confirmed.ProviderPaymentId,
             },
             remindersCount = invoice.WhatsAppMessages.Count(m => m.Status != WhatsAppMessageStatus.Cancelled),
             lastReminderAt = lastReminder?.CreatedAt,
@@ -472,14 +399,7 @@ public static class InvoiceEndpoints
                 id = p.Id,
                 amount = p.Amount,
                 method = p.Method,
-                source = p.Source,
                 status = p.Status,
-                provider = p.Provider,
-                providerCheckoutId = p.ProviderCheckoutId,
-                providerPaymentId = p.ProviderPaymentId,
-                checkoutUrl = p.CheckoutUrl,
-                publicUrl = string.IsNullOrWhiteSpace(p.PublicToken) ? null : $"{publicAppUrl.TrimEnd('/')}/api/public/pay/{p.PublicToken}",
-                expiresAt = p.ExpiresAt,
                 paidAt = p.PaidAt,
                 createdAt = p.CreatedAt,
                 notes = p.Notes,

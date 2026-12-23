@@ -8,7 +8,6 @@ namespace Forge.Api.Features.Webhooks;
 
 public static class WebhookEndpoints
 {
-    private const int AsaasPayloadLimitBytes = 256_000;
     private const int WhatsAppPayloadLimitBytes = 512_000;
 
     public static IEndpointRouteBuilder MapWebhookEndpoints(this IEndpointRouteBuilder app)
@@ -17,35 +16,6 @@ public static class WebhookEndpoints
             .WithTags("Webhooks")
             .AllowAnonymous()
             .RequireRateLimiting("webhooks");
-
-        webhooks.MapPost("/payments/asaas", async (HttpContext context, BillingService billing) =>
-        {
-            var (rawBody, tooLarge) = await RequestReader.ReadTextBoundedAsync(context.Request, AsaasPayloadLimitBytes);
-            if (tooLarge)
-            {
-                return ApiResults.PayloadTooLarge();
-            }
-
-            if (string.IsNullOrWhiteSpace(rawBody))
-            {
-                return ApiResults.BadRequest("Payload inválido.");
-            }
-
-            try
-            {
-                var token = context.Request.Headers["asaas-access-token"].ToString();
-                await billing.ProcessAsaasWebhookAsync(token, rawBody, context.RequestAborted);
-                return Results.Ok(new { received = true });
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return ApiResults.Unauthorized("Token de webhook inválido.");
-            }
-            catch (JsonException)
-            {
-                return ApiResults.BadRequest("JSON inválido.");
-            }
-        });
 
         webhooks.MapGet("/whatsapp", (HttpContext context, WhatsAppOptions options) =>
         {

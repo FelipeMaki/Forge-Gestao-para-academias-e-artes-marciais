@@ -364,14 +364,14 @@ export function TeamSection() {
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-flame-600" />
             <p className="text-xs leading-relaxed text-ink-500">
               <strong className="font-semibold text-ink-800">Administrador:</strong> acesso total, incluindo configurações,
-              equipe, auditoria, cancelamento de mensalidades e estornos.
+              equipe, auditoria, cancelamento de mensalidades e desfazer pagamentos.
             </p>
           </div>
           <div className="flex items-start gap-2.5">
             <Users className="mt-0.5 h-4 w-4 shrink-0 text-ink-400" />
             <p className="text-xs leading-relaxed text-ink-500">
-              <strong className="font-semibold text-ink-800">Recepção:</strong> alunos, turmas, mensalidades, pagamentos
-              presenciais, links de pagamento e lembretes. Não acessa Configurações.
+              <strong className="font-semibold text-ink-800">Recepção:</strong> alunos, turmas, mensalidades, registro de
+              pagamentos, cobranças e lembretes pelo WhatsApp. Não acessa Configurações.
             </p>
           </div>
           <p className="text-[11px] text-ink-400 sm:col-span-2">

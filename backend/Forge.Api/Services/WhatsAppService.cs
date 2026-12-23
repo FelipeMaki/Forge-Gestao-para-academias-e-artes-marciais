@@ -5,7 +5,6 @@ using System.Text.Json;
 using Forge.Api.Data;
 using Forge.Api.Domain;
 using Forge.Api.Infrastructure;
-using Forge.Api.Integrations.Payments;
 using Forge.Api.Integrations.WhatsApp;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,8 +13,7 @@ namespace Forge.Api.Services;
 public sealed class WhatsAppService(
     AppDbContext db,
     IWhatsAppGateway whatsAppGateway,
-    IPaymentGateway paymentGateway,
-    BillingService billing,
+    PixService pixService,
     WhatsAppOptions whatsAppOptions,
     IAppClock clock,
     AuditService audit,
@@ -46,7 +44,13 @@ public sealed class WhatsAppService(
     public async Task<int> EnqueueAutomaticRemindersAsync(CancellationToken ct = default)
     {
         var settings = await GetSettingsAsync(ct);
-        if (!settings.Enabled || !whatsAppGateway.IsConfigured || !paymentGateway.IsConfigured)
+        if (!settings.Enabled || !whatsAppGateway.IsConfigured)
+        {
+            return 0;
+        }
+
+        var gym = await db.GymSettings.AsNoTracking().FirstOrDefaultAsync(ct);
+        if (!PixService.IsConfigured(gym))
         {
             return 0;
         }
@@ -96,17 +100,6 @@ public sealed class WhatsAppService(
                 continue;
             }
 
-            Payment checkout;
-            try
-            {
-                checkout = await billing.EnsureActiveCheckoutAsync(invoice, invoice.Student, userId: null, ct);
-            }
-            catch (BillingException ex)
-            {
-                logger.LogWarning("Lembrete automático ignorado para a fatura {InvoiceId}: {Message}", invoice.Id, ex.Message);
-                continue;
-            }
-
             db.WhatsAppMessages.Add(new WhatsAppMessage
             {
                 StudentId = invoice.StudentId,
@@ -120,7 +113,7 @@ public sealed class WhatsAppService(
                 NextAttemptAt = clock.UtcNow,
                 CreatedAt = clock.UtcNow,
             });
-            audit.AddSystem(db, "whatsapp.reminder_queued", "Invoice", invoice.Id, new { daysOverdue, checkoutId = checkout.Id });
+            audit.AddSystem(db, "whatsapp.reminder_queued", "Invoice", invoice.Id, new { daysOverdue });
 
             try
             {
@@ -163,17 +156,13 @@ public sealed class WhatsAppService(
             throw new BillingException("A integração de WhatsApp ainda não está configurada.");
         }
 
-        var settings = await GetSettingsAsync(ct);
-        Payment checkout;
-        try
+        var gym = await db.GymSettings.AsNoTracking().FirstOrDefaultAsync(ct);
+        if (!PixService.IsConfigured(gym))
         {
-            checkout = await billing.EnsureActiveCheckoutAsync(invoice, student, userId, ct);
-        }
-        catch (BillingException ex)
-        {
-            throw new BillingException("Não foi possível preparar o link de pagamento: " + ex.Message);
+            throw new BillingException("Configure a chave Pix da academia em Configurações → Cobrança antes de enviar cobranças.");
         }
 
+        var settings = await GetSettingsAsync(ct);
         var message = new WhatsAppMessage
         {
             StudentId = student.Id,
@@ -188,8 +177,20 @@ public sealed class WhatsAppService(
             CreatedByUserId = userId,
         };
         db.WhatsAppMessages.Add(message);
-        audit.Add(db, "whatsapp.manual_queued", "Invoice", invoice.Id, new { messageId = message.Id, checkoutId = checkout.Id });
+        audit.Add(db, "whatsapp.manual_queued", "Invoice", invoice.Id, new { messageId = message.Id });
         await db.SaveChangesAsync(ct);
+        return message;
+    }
+
+    public async Task<WhatsAppMessage> SendQueuedMessageAsync(Guid messageId, CancellationToken ct = default)
+    {
+        var message = await db.WhatsAppMessages
+            .Include(m => m.Student)
+            .Include(m => m.Invoice)
+            .FirstOrDefaultAsync(m => m.Id == messageId, ct)
+            ?? throw new BillingException("Mensagem de WhatsApp não encontrada.");
+        var settings = await GetSettingsAsync(ct);
+        await ProcessMessageAsync(message, settings, ct);
         return message;
     }
 
@@ -213,80 +214,9 @@ public sealed class WhatsAppService(
         var sent = 0;
         foreach (var message in messages)
         {
-            if (message.Invoice is null || message.Invoice.Status != InvoiceStatus.Pending)
+            if (await ProcessMessageAsync(message, settings, ct))
             {
-                message.Status = WhatsAppMessageStatus.Cancelled;
-                message.CancelledAt = clock.UtcNow;
-                message.ErrorMessage = "Mensalidade não está mais pendente.";
-                await db.SaveChangesAsync(ct);
-                continue;
-            }
-
-            if (message.Trigger == WhatsAppTrigger.Automatic && !IsWithinSendWindow(settings))
-            {
-                continue;
-            }
-
-            if (!message.Student.WhatsAppOptIn || message.Student.Status != StudentStatus.Active)
-            {
-                message.Status = WhatsAppMessageStatus.Cancelled;
-                message.CancelledAt = clock.UtcNow;
-                message.ErrorMessage = "Aluno sem consentimento ou inativo.";
-                await db.SaveChangesAsync(ct);
-                continue;
-            }
-
-            try
-            {
-                var checkout = await billing.EnsureActiveCheckoutAsync(message.Invoice, message.Student, message.CreatedByUserId, ct);
-                var parameters = new[]
-                {
-                    Input.FirstName(message.Student.FullName),
-                    Input.FormatReferenceMonth(message.Invoice.ReferenceMonth),
-                    message.Invoice.DueDate.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture),
-                };
-
-                var result = await whatsAppGateway.SendTemplateAsync(new WhatsAppTemplateMessage(
-                    message.Phone,
-                    message.TemplateName,
-                    message.TemplateLanguage,
-                    parameters,
-                    checkout.PublicToken), ct);
-
-                message.Status = WhatsAppMessageStatus.Sent;
-                message.SentAt = clock.UtcNow;
-                message.ProviderMessageId = result.ProviderMessageId;
-                message.AttemptCount++;
-                message.ErrorMessage = null;
-                message.NextAttemptAt = null;
-                message.Payload = result.RawJson;
-                audit.AddSystem(db, "whatsapp.sent", "WhatsAppMessage", message.Id, new { invoiceId = message.InvoiceId, providerMessageId = result.ProviderMessageId });
-                await db.SaveChangesAsync(ct);
                 sent++;
-
-                if (whatsAppOptions.SendDelayMs > 0)
-                {
-                    await Task.Delay(whatsAppOptions.SendDelayMs, ct);
-                }
-            }
-            catch (Exception ex) when (ex is WhatsAppGatewayException or BillingException or HttpRequestException or TaskCanceledException)
-            {
-                message.AttemptCount++;
-                message.ErrorMessage = ex.Message.Length > 500 ? ex.Message[..500] : ex.Message;
-                if (message.AttemptCount >= 5)
-                {
-                    message.Status = WhatsAppMessageStatus.Failed;
-                    message.FailedAt = clock.UtcNow;
-                    audit.AddSystem(db, "whatsapp.failed", "WhatsAppMessage", message.Id, new { message.ErrorMessage });
-                }
-                else
-                {
-                    var delay = BackoffMinutes[Math.Min(message.AttemptCount - 1, BackoffMinutes.Length - 1)];
-                    message.NextAttemptAt = clock.UtcNow.AddMinutes(delay);
-                }
-
-                await db.SaveChangesAsync(ct);
-                logger.LogWarning("Falha ao enviar WhatsApp {MessageId} (tentativa {Attempt}): {Error}", message.Id, message.AttemptCount, ex.Message);
             }
         }
 
@@ -416,6 +346,103 @@ public sealed class WhatsAppService(
 
         return true;
     }
+
+    private async Task<bool> ProcessMessageAsync(WhatsAppMessage message, WhatsAppSettings settings, CancellationToken ct)
+    {
+        if (message.Status != WhatsAppMessageStatus.Queued)
+        {
+            return false;
+        }
+
+        if (message.Invoice is null || message.Invoice.Status != InvoiceStatus.Pending)
+        {
+            message.Status = WhatsAppMessageStatus.Cancelled;
+            message.CancelledAt = clock.UtcNow;
+            message.ErrorMessage = "Mensalidade não está mais pendente.";
+            await db.SaveChangesAsync(ct);
+            return false;
+        }
+
+        if (message.Trigger == WhatsAppTrigger.Automatic && !IsWithinSendWindow(settings))
+        {
+            return false;
+        }
+
+        if (!message.Student.WhatsAppOptIn || message.Student.Status != StudentStatus.Active)
+        {
+            message.Status = WhatsAppMessageStatus.Cancelled;
+            message.CancelledAt = clock.UtcNow;
+            message.ErrorMessage = "Aluno sem consentimento ou inativo.";
+            await db.SaveChangesAsync(ct);
+            return false;
+        }
+
+        try
+        {
+            var gym = await db.GymSettings.AsNoTracking().FirstOrDefaultAsync(ct);
+            if (gym is null || !PixService.IsConfigured(gym))
+            {
+                throw new BillingException("Configure a chave Pix da academia em Configurações → Cobrança antes de enviar cobranças.");
+            }
+
+            var pixPayload = pixService.BuildPayload(gym, message.Invoice.Amount, PixService.TxIdForInvoice(message.Invoice.Id));
+            var qrCodePng = pixService.GenerateQrPng(pixPayload);
+            var parameters = new[]
+            {
+                Input.FirstName(message.Student.FullName),
+                Input.FormatReferenceMonth(message.Invoice.ReferenceMonth),
+                message.Invoice.DueDate.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture),
+                FormatBrl(message.Invoice.Amount),
+            };
+
+            var result = await whatsAppGateway.SendTemplateAsync(new WhatsAppTemplateMessage(
+                message.Phone,
+                message.TemplateName,
+                message.TemplateLanguage,
+                parameters,
+                qrCodePng), ct);
+
+            message.Status = WhatsAppMessageStatus.Sent;
+            message.SentAt = clock.UtcNow;
+            message.ProviderMessageId = result.ProviderMessageId;
+            message.AttemptCount++;
+            message.ErrorMessage = null;
+            message.NextAttemptAt = null;
+            message.Payload = result.RawJson;
+            audit.AddSystem(db, "whatsapp.sent", "WhatsAppMessage", message.Id, new { invoiceId = message.InvoiceId, providerMessageId = result.ProviderMessageId });
+            await db.SaveChangesAsync(ct);
+
+            if (whatsAppOptions.SendDelayMs > 0)
+            {
+                await Task.Delay(whatsAppOptions.SendDelayMs, ct);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is WhatsAppGatewayException or BillingException or HttpRequestException or TaskCanceledException)
+        {
+            message.AttemptCount++;
+            message.ErrorMessage = ex.Message.Length > 500 ? ex.Message[..500] : ex.Message;
+            if (message.AttemptCount >= 5)
+            {
+                message.Status = WhatsAppMessageStatus.Failed;
+                message.FailedAt = clock.UtcNow;
+                audit.AddSystem(db, "whatsapp.failed", "WhatsAppMessage", message.Id, new { message.ErrorMessage });
+            }
+            else
+            {
+                var delay = BackoffMinutes[Math.Min(message.AttemptCount - 1, BackoffMinutes.Length - 1)];
+                message.NextAttemptAt = clock.UtcNow.AddMinutes(delay);
+            }
+
+            await db.SaveChangesAsync(ct);
+            logger.LogWarning("Falha ao enviar WhatsApp {MessageId} (tentativa {Attempt}): {Error}", message.Id, message.AttemptCount, ex.Message);
+            return false;
+        }
+    }
+
+    private static string FormatBrl(decimal amount) =>
+        "R$ " + amount.ToString("N2", CultureInfo.GetCultureInfo("pt-BR"));
 
     private async Task ApplyMessageStatusAsync(string wamid, string status, DateTimeOffset timestamp, string? error, CancellationToken ct)
     {

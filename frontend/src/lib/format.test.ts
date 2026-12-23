@@ -72,7 +72,8 @@ describe('format helpers', () => {
   });
 
   it('maps audit actions to friendly Portuguese labels', () => {
-    expect(formatActionLabel('payment.online_confirmed')).toBe('Pagamento online confirmado');
+    expect(formatActionLabel('payment.undo')).toBe('Pagamento desfeito');
+    expect(formatActionLabel('settings.billing_update')).toBe('Configurações de cobrança atualizadas');
     expect(formatActionLabel('whatsapp.opt_out')).toBe('Aluno descadastrado do WhatsApp');
     expect(formatActionLabel('custom.someAction')).toBe('Custom some Action');
   });

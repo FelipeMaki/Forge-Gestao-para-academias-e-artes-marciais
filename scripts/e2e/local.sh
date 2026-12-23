@@ -54,7 +54,6 @@ new_password() {
 db_password="$(new_password)"
 admin_password="$(new_password)"
 reception_password="$(new_password)"
-asaas_webhook_token="e2e-asaas-$(random_string 24)"
 whatsapp_app_secret="e2e-whatsapp-$(random_string 24)"
 whatsapp_verify_token="e2e-verify-$(random_string 24)"
 
@@ -109,13 +108,7 @@ APP_TIMEZONE=America/Sao_Paulo
 TRUSTED_PROXIES=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16,127.0.0.1/8,::1/128
 COOKIE_SECURE=same-as-request
 AUTOMATION_INTERVAL_SECONDS=60
-PAYMENT_RECONCILE_MINUTES=5
-PAYMENT_CHECKOUT_EXPIRY_MINUTES=1440
 WHATSAPP_SEND_DELAY_MS=300
-PAYMENT_PROVIDER=Asaas
-ASAAS_API_KEY=
-ASAAS_BASE_URL=https://api-sandbox.asaas.com/v3
-ASAAS_WEBHOOK_TOKEN=${asaas_webhook_token}
 WHATSAPP_PHONE_NUMBER_ID=
 WHATSAPP_ACCESS_TOKEN=
 WHATSAPP_APP_SECRET=${whatsapp_app_secret}
@@ -148,7 +141,6 @@ export E2E_ADMIN_EMAIL="${admin_email}"
 export E2E_ADMIN_PASSWORD="${admin_password}"
 export E2E_RECEPTION_EMAIL="${reception_email}"
 export E2E_RECEPTION_PASSWORD="${reception_password}"
-export E2E_ASAAS_WEBHOOK_TOKEN="${asaas_webhook_token}"
 export E2E_WHATSAPP_APP_SECRET="${whatsapp_app_secret}"
 
 echo "Executando smoke test da API..."

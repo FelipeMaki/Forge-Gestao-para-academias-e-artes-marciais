@@ -5,7 +5,7 @@ public sealed record WhatsAppTemplateMessage(
     string TemplateName,
     string LanguageCode,
     IReadOnlyList<string> BodyParameters,
-    string? ButtonUrlParameter);
+    byte[]? HeaderImagePng = null);
 
 public sealed record WhatsAppSendResult(string ProviderMessageId, string? RawJson);
 

@@ -13,11 +13,10 @@ public sealed class SecurityHeadersMiddleware(RequestDelegate next)
         var path = context.Request.Path;
         var isApi = path.StartsWithSegments("/api");
         var isHealth = path.StartsWithSegments("/health");
-        var isPublicPayment = path.StartsWithSegments("/api/public/pay");
 
         headers["X-Content-Type-Options"] = "nosniff";
         headers["X-Frame-Options"] = "DENY";
-        headers["Referrer-Policy"] = isPublicPayment ? "no-referrer" : "strict-origin-when-cross-origin";
+        headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
         headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()";
         headers["Cross-Origin-Opener-Policy"] = "same-origin";
 

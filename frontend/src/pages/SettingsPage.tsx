@@ -1,8 +1,8 @@
 import {
   Building2,
-  CreditCard,
   Dumbbell,
   MessageCircle,
+  QrCode,
   ScrollText,
   Tags,
   UserRound,
@@ -34,7 +34,7 @@ const SECTIONS: SettingsSectionDef[] = [
   { id: 'instrutores', label: 'Instrutores', icon: UserRound },
   { id: 'equipe', label: 'Equipe', icon: Users },
   { id: 'whatsapp', label: 'WhatsApp', icon: MessageCircle },
-  { id: 'pagamentos', label: 'Pagamentos', icon: CreditCard },
+  { id: 'cobranca', label: 'Cobrança', icon: QrCode },
   { id: 'auditoria', label: 'Auditoria', icon: ScrollText },
 ];
 
@@ -58,7 +58,7 @@ export function SettingsPage() {
       <PageHeader
         eyebrow="Administração"
         title="Configurações"
-        subtitle="Dados da academia, catálogo de modalidades, planos e instrutores, equipe, integrações de pagamento e WhatsApp, além da trilha de auditoria."
+        subtitle="Dados da academia, catálogo de modalidades, planos e instrutores, equipe, chave Pix para cobrança e WhatsApp, além da trilha de auditoria."
       />
 
       <nav
@@ -98,7 +98,7 @@ export function SettingsPage() {
           <TeamSection />
         ) : activeId === 'whatsapp' ? (
           <WhatsAppSection />
-        ) : activeId === 'pagamentos' ? (
+        ) : activeId === 'cobranca' ? (
           <PaymentsSection />
         ) : activeId === 'auditoria' ? (
           <AuditSection />

@@ -310,14 +310,26 @@ public sealed class StudentsAndClassesTests
         var student = await TestData.CreateStudentAsync(admin, "Aluno Vencimento Padrão", "+5511987650123", null, planId, jiuJitsu, null);
         Assert.Equal(7, student.GetProperty("subscription").GetProperty("dueDay").GetInt32());
 
-        // Payment configuration status (secrets are never returned)
-        var paymentSettings = await admin.JsonAsync(await admin.GetAsync("/api/settings/payments"));
-        Assert.Equal("Asaas", paymentSettings.GetProperty("provider").GetString());
-        Assert.True(paymentSettings.GetProperty("configured").GetBoolean());
-        Assert.Equal("sandbox", paymentSettings.GetProperty("environment").GetString());
-        Assert.True(paymentSettings.GetProperty("webhookTokenConfigured").GetBoolean());
-        Assert.EndsWith("/api/webhooks/payments/asaas", paymentSettings.GetProperty("webhookUrl").GetString());
-        Assert.DoesNotContain("test-asaas-key", paymentSettings.GetRawText());
+        // Billing settings start without Pix and expose a preview QR Code only after configuration.
+        var billingDefaults = await admin.JsonAsync(await admin.GetAsync("/api/settings/billing"));
+        Assert.False(billingDefaults.GetProperty("configured").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, billingDefaults.GetProperty("pixKeyType").ValueKind);
+        Assert.Equal(JsonValueKind.Null, billingDefaults.GetProperty("pixKey").ValueKind);
+        Assert.Equal(JsonValueKind.Null, billingDefaults.GetProperty("pixHolderName").ValueKind);
+        Assert.Equal(JsonValueKind.Null, billingDefaults.GetProperty("pixCity").ValueKind);
+        Assert.Equal(JsonValueKind.Null, billingDefaults.GetProperty("preview").ValueKind);
+
+        await TestData.ConfigurePixAsync(admin, "email", "financeiro@forge.test", "Forge Academia", "São Paulo");
+        var billing = await admin.JsonAsync(await admin.GetAsync("/api/settings/billing"));
+        Assert.True(billing.GetProperty("configured").GetBoolean());
+        Assert.Equal("email", billing.GetProperty("pixKeyType").GetString());
+        Assert.Equal("financeiro@forge.test", billing.GetProperty("pixKey").GetString());
+        Assert.Equal("Forge Academia", billing.GetProperty("pixHolderName").GetString());
+        Assert.Equal("São Paulo", billing.GetProperty("pixCity").GetString());
+        var preview = billing.GetProperty("preview");
+        Assert.StartsWith("000201", preview.GetProperty("payload").GetString());
+        Assert.Contains("financeiro@forge.test", preview.GetProperty("payload").GetString());
+        Assert.StartsWith("data:image/png;base64,", preview.GetProperty("qrCodeDataUrl").GetString());
     }
 
     [Fact]

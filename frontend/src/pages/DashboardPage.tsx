@@ -201,7 +201,7 @@ export function DashboardPage() {
           <Card>
             <CardHeader
               title="Recebimentos dos últimos 6 meses"
-              description="Valores confirmados por mês de pagamento (presencial e online)."
+              description="Valores confirmados por mês de pagamento."
               icon={TrendingUp}
               action={
                 <span className="hidden items-center gap-1.5 text-xs font-medium text-ink-400 sm:inline-flex">
@@ -346,7 +346,7 @@ export function DashboardPage() {
           </Card>
 
           <Card>
-            <CardHeader title="Últimos pagamentos" description="Confirmações mais recentes, presenciais e online." icon={CircleDollarSign} />
+            <CardHeader title="Últimos pagamentos" description="Confirmações mais recentes registradas pela recepção." icon={CircleDollarSign} />
             {data.recentPayments.length === 0 ? (
               <EmptyState icon={CircleDollarSign} title="Nenhum pagamento ainda" description="Os pagamentos confirmados aparecerão aqui." />
             ) : (
@@ -359,7 +359,7 @@ export function DashboardPage() {
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-semibold text-ink-900">{payment.studentName}</p>
                       <p className="text-xs text-ink-400">
-                        {paymentMethodLabel(payment.method)} · {payment.source === 'Online' ? 'Online' : 'Presencial'} · {formatDateTime(payment.paidAt)}
+                        {paymentMethodLabel(payment.method)} · {formatDateTime(payment.paidAt)}
                       </p>
                     </div>
                     <span className="shrink-0 text-sm font-bold text-success-700">+{formatCurrency(payment.amount)}</span>

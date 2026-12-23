@@ -1,8 +1,8 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Forge.Api.Data;
 using Forge.Api.Domain;
-using Forge.Api.Integrations.Payments;
 using Forge.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +22,11 @@ public sealed class BillingAndDashboardTests
         Assert.Equal("2026-06-10", invoice.GetProperty("dueDate").GetString());
         Assert.Equal(129.90m, invoice.GetProperty("amount").GetDecimal());
         Assert.Equal(0, invoice.GetProperty("daysOverdue").GetInt32());
+        Assert.False(invoice.TryGetProperty("activeCheckout", out _));
+
+        var detailBeforePayment = await TestData.GetInvoiceAsync(admin, invoiceId);
+        Assert.False(detailBeforePayment.GetProperty("pixConfigured").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, detailBeforePayment.GetProperty("pix").ValueKind);
 
         var again = await TestData.GenerateInvoicesAsync(admin, "2026-06");
         Assert.Equal(0, again.GetProperty("created").GetInt32());
@@ -31,11 +36,21 @@ public sealed class BillingAndDashboardTests
         await ForgeClient.AssertStatusAsync(await admin.PostAsync("/api/invoices/generate", new { referenceMonth = "2026-13" }), HttpStatusCode.BadRequest, "invalid reference month");
         await ForgeClient.AssertStatusAsync(await admin.PostAsync("/api/invoices/generate", new { referenceMonth = "junho" }), HttpStatusCode.BadRequest, "non-numeric reference month");
 
-        // Manual endpoint must reject online-only methods
-        foreach (var method in new[] { "Pix", "CreditCard", "Boleto", "Online" })
+        // The payment method is mandatory and must be one of the accepted in-person methods.
+        var missingMethod = await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { paidDate = "2026-06-10", notes = (string?)null });
+        await ForgeClient.AssertStatusAsync(missingMethod, HttpStatusCode.BadRequest, "manual payment without method");
+        Assert.Contains("Selecione a forma de pagamento", await missingMethod.Content.ReadAsStringAsync());
+
+        foreach (var method in new[] { "Boleto", "Online", "CardInPerson" })
         {
             var rejected = await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method, paidDate = "2026-06-10", notes = (string?)null });
-            await ForgeClient.AssertStatusAsync(rejected, HttpStatusCode.BadRequest, $"manual payment with {method}");
+            await ForgeClient.AssertStatusAsync(rejected, HttpStatusCode.BadRequest, $"removed payment method {method}");
+        }
+
+        foreach (var method in new[] { 0, 3, 6, 8, 99 })
+        {
+            var rejected = await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method, paidDate = "2026-06-10", notes = (string?)null });
+            await ForgeClient.AssertStatusAsync(rejected, HttpStatusCode.BadRequest, $"invalid payment method number {method}");
         }
 
         var future = await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Cash", paidDate = "2026-06-12", notes = (string?)null });
@@ -46,9 +61,14 @@ public sealed class BillingAndDashboardTests
         var paidJson = await admin.JsonAsync(paid);
         Assert.Equal("Paid", paidJson.GetProperty("status").GetString());
         Assert.Equal("Cash", paidJson.GetProperty("paymentMethod").GetString());
-        Assert.Equal("Manual", paidJson.GetProperty("confirmedPayment").GetProperty("source").GetString());
+        Assert.Equal("Cash", paidJson.GetProperty("confirmedPayment").GetProperty("method").GetString());
+        Assert.False(paidJson.GetProperty("confirmedPayment").TryGetProperty("source", out _));
+        Assert.False(paidJson.GetProperty("confirmedPayment").TryGetProperty("providerPaymentId", out _));
         Assert.Equal(1, paidJson.GetProperty("payments").GetArrayLength());
         Assert.Equal("Confirmed", paidJson.GetProperty("payments")[0].GetProperty("status").GetString());
+        Assert.False(paidJson.GetProperty("payments")[0].TryGetProperty("source", out _));
+        Assert.False(paidJson.GetProperty("payments")[0].TryGetProperty("provider", out _));
+        Assert.False(paidJson.GetProperty("payments")[0].TryGetProperty("checkoutUrl", out _));
 
         await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Cash", paidDate = "2026-06-10", notes = (string?)null }), HttpStatusCode.BadRequest, "paying an already paid invoice");
         await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/cancel"), HttpStatusCode.BadRequest, "cancelling a paid invoice");
@@ -77,192 +97,149 @@ public sealed class BillingAndDashboardTests
         var bySearch = await admin.JsonAsync(await admin.GetAsync("/api/invoices?search=bruno"));
         Assert.Equal(1, bySearch.GetProperty("total").GetInt32());
 
-        // Refund a manual payment: no remote call, invoice reopens
+        // Admin undo reopens the invoice and marks the payment as Refunded (shown as "Desfeito" in the UI).
         var confirmedPaymentId = paidJson.GetProperty("confirmedPayment").GetProperty("id").GetGuid();
-        var refund = await admin.PostAsync($"/api/payments/{confirmedPaymentId}/refund");
-        await ForgeClient.AssertStatusAsync(refund, HttpStatusCode.OK, "refund manual payment");
-        var refunded = await admin.JsonAsync(refund);
-        Assert.Equal("Pending", refunded.GetProperty("status").GetString());
-        Assert.Equal(JsonValueKind.Null, refunded.GetProperty("paymentMethod").ValueKind);
-        Assert.Equal("Refunded", refunded.GetProperty("payments")[0].GetProperty("status").GetString());
-        Assert.Empty(factory.Payments.RefundedPayments);
+        var undo = await admin.PostAsync($"/api/payments/{confirmedPaymentId}/undo");
+        await ForgeClient.AssertStatusAsync(undo, HttpStatusCode.OK, "undo manual payment");
+        var undone = await admin.JsonAsync(undo);
+        Assert.Equal("Pending", undone.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, undone.GetProperty("paymentMethod").ValueKind);
+        Assert.Equal(JsonValueKind.Null, undone.GetProperty("paidAt").ValueKind);
+        Assert.Equal("Refunded", undone.GetProperty("payments")[0].GetProperty("status").GetString());
 
-        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/payments/{confirmedPaymentId}/refund"), HttpStatusCode.BadRequest, "refunding an already refunded payment");
-        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/payments/{Guid.NewGuid()}/refund"), HttpStatusCode.NotFound, "refunding unknown payment");
-        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/payments/{Guid.NewGuid()}/sync"), HttpStatusCode.NotFound, "syncing unknown payment");
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var actions = await db.AuditLogs.Select(a => a.Action).ToListAsync();
+            Assert.Contains("payment.manual_confirmed", actions);
+            Assert.Contains("payment.undo", actions);
+        }
 
-        var repaid = await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "CardInPerson", paidDate = (string?)null, notes = (string?)null });
-        await ForgeClient.AssertStatusAsync(repaid, HttpStatusCode.OK, "repaying reopened invoice");
-        Assert.Equal("Paid", (await admin.JsonAsync(repaid)).GetProperty("status").GetString());
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/payments/{confirmedPaymentId}/undo"), HttpStatusCode.BadRequest, "undoing an already undone payment");
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/payments/{Guid.NewGuid()}/undo"), HttpStatusCode.NotFound, "undoing an unknown payment");
+
+        // Every accepted in-person method can be recorded and undone.
+        foreach (var method in new[] { "Cash", "Pix", "CreditCard", "DebitCard", "BankTransfer", "Other" })
+        {
+            var repay = await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method, paidDate = (string?)null, notes = (string?)null });
+            await ForgeClient.AssertStatusAsync(repay, HttpStatusCode.OK, $"paying reopened invoice with {method}");
+            var repayJson = await admin.JsonAsync(repay);
+            Assert.Equal("Paid", repayJson.GetProperty("status").GetString());
+            Assert.Equal(method, repayJson.GetProperty("paymentMethod").GetString());
+            Assert.Equal(method, repayJson.GetProperty("confirmedPayment").GetProperty("method").GetString());
+
+            var paymentId = repayJson.GetProperty("confirmedPayment").GetProperty("id").GetGuid();
+            var undoPayment = await admin.PostAsync($"/api/payments/{paymentId}/undo");
+            await ForgeClient.AssertStatusAsync(undoPayment, HttpStatusCode.OK, $"undoing {method} payment");
+            var reopened = await admin.JsonAsync(undoPayment);
+            Assert.Equal("Pending", reopened.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null, reopened.GetProperty("paymentMethod").ValueKind);
+        }
+
+        var finalPay = await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Pix", paidDate = "2026-06-10", notes = "PIX confirmado no extrato" });
+        await ForgeClient.AssertStatusAsync(finalPay, HttpStatusCode.OK, "final payment");
+        Assert.Equal("Paid", (await admin.JsonAsync(finalPay)).GetProperty("status").GetString());
         await ForgeClient.AssertStatusAsync(await admin.GetAsync($"/api/invoices/{Guid.NewGuid()}"), HttpStatusCode.NotFound, "unknown invoice");
     }
 
     [Fact]
-    public async Task Online_checkout_generates_public_short_link_and_replaces_previous_checkout()
+    public async Task Pix_settings_validate_keys_and_invoice_detail_exposes_local_qr_code()
     {
         using var factory = new ForgeApiFactory();
         var admin = await new ForgeClient(factory).LoginAdminAsync();
         var (_, _, invoiceId) = await TestData.CreateStudentWithInvoiceAsync(admin, "Ana Clara Souza", "+5511987650101", "ana@forge.test");
 
-        var first = await admin.PostAsync($"/api/invoices/{invoiceId}/checkout");
-        await ForgeClient.AssertStatusAsync(first, HttpStatusCode.OK, "create first checkout");
-        var firstJson = await admin.JsonAsync(first);
-        Assert.Equal("Asaas", firstJson.GetProperty("provider").GetString());
-        Assert.Equal("Pending", firstJson.GetProperty("status").GetString());
-        Assert.Equal("https://sandbox.asaas.com/checkout/chk_test_001", firstJson.GetProperty("checkoutUrl").GetString());
-        var firstPublicUrl = firstJson.GetProperty("publicUrl").GetString()!;
-        Assert.StartsWith("http://localhost:8080/api/public/pay/", firstPublicUrl);
+        var initial = await admin.JsonAsync(await admin.GetAsync("/api/settings/billing"));
+        Assert.False(initial.GetProperty("configured").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, initial.GetProperty("pixKeyType").ValueKind);
+        Assert.Equal(JsonValueKind.Null, initial.GetProperty("preview").ValueKind);
+        Assert.False(initial.TryGetProperty("asaasApiKey", out _));
 
-        var anonymous = new ForgeClient(factory);
-        var redirect = await anonymous.GetAsync(new Uri(firstPublicUrl).PathAndQuery);
-        await ForgeClient.AssertStatusAsync(redirect, HttpStatusCode.Found, "public pay redirect");
-        Assert.Equal("https://sandbox.asaas.com/checkout/chk_test_001", redirect.Headers.Location?.ToString());
+        var before = await TestData.GetInvoiceAsync(admin, invoiceId);
+        Assert.False(before.GetProperty("pixConfigured").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, before.GetProperty("pix").ValueKind);
 
-        // Generating a new checkout cancels the previous one and invalidates its public link
-        var second = await admin.JsonAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/checkout"));
-        Assert.Equal("https://sandbox.asaas.com/checkout/chk_test_002", second.GetProperty("checkoutUrl").GetString());
-        Assert.Contains("chk_test_001", factory.Payments.CancelledCheckouts);
+        async Task PutBilling(object payload, HttpStatusCode expected, string context) =>
+            await ForgeClient.AssertStatusAsync(await admin.PutAsync("/api/settings/billing", payload), expected, context);
 
-        var oldLink = await anonymous.GetAsync(new Uri(firstPublicUrl).PathAndQuery);
-        await ForgeClient.AssertStatusAsync(oldLink, HttpStatusCode.NotFound, "old public link after replacement");
+        await PutBilling(new { pixKeyType = "iban", pixKey = "x", pixHolderName = "Forge", pixCity = "São Paulo" }, HttpStatusCode.BadRequest, "invalid pix key type");
+        await PutBilling(new { pixKeyType = "cpf", pixKey = "123", pixHolderName = "Forge", pixCity = "São Paulo" }, HttpStatusCode.BadRequest, "invalid cpf key");
+        await PutBilling(new { pixKeyType = "cnpj", pixKey = "123", pixHolderName = "Forge", pixCity = "São Paulo" }, HttpStatusCode.BadRequest, "invalid cnpj key");
+        await PutBilling(new { pixKeyType = "email", pixKey = "invalido", pixHolderName = "Forge", pixCity = "São Paulo" }, HttpStatusCode.BadRequest, "invalid email key");
+        await PutBilling(new { pixKeyType = "phone", pixKey = "123", pixHolderName = "Forge", pixCity = "São Paulo" }, HttpStatusCode.BadRequest, "invalid phone key");
+        await PutBilling(new { pixKeyType = "random", pixKey = "curto", pixHolderName = "Forge", pixCity = "São Paulo" }, HttpStatusCode.BadRequest, "invalid random key");
+        const string sampleCpf = "123.456.789-09";
+        await PutBilling(new { pixKeyType = "cpf", pixKey = sampleCpf, pixHolderName = (string?)null, pixCity = "São Paulo" }, HttpStatusCode.BadRequest, "missing holder");
+        await PutBilling(new { pixKeyType = "cpf", pixKey = sampleCpf, pixHolderName = "Forge", pixCity = (string?)null }, HttpStatusCode.BadRequest, "missing city");
+        await PutBilling(new { pixKeyType = "cpf", pixKey = sampleCpf, pixHolderName = new string('h', 61), pixCity = "São Paulo" }, HttpStatusCode.BadRequest, "holder too long");
+        await PutBilling(new { pixKeyType = "cpf", pixKey = sampleCpf, pixHolderName = "Forge", pixCity = new string('c', 41) }, HttpStatusCode.BadRequest, "city too long");
 
-        var secondPublicPath = new Uri(second.GetProperty("publicUrl").GetString()!).PathAndQuery;
-        var secondRedirect = await anonymous.GetAsync(secondPublicPath);
-        await ForgeClient.AssertStatusAsync(secondRedirect, HttpStatusCode.Found, "second public pay redirect");
-        Assert.Equal("https://sandbox.asaas.com/checkout/chk_test_002", secondRedirect.Headers.Location?.ToString());
+        // Clearing all fields disables Pix.
+        await PutBilling(new { pixKeyType = (string?)null, pixKey = (string?)null, pixHolderName = (string?)null, pixCity = (string?)null }, HttpStatusCode.OK, "clear pix settings");
 
-        await ForgeClient.AssertStatusAsync(await anonymous.GetAsync("/api/public/pay/token-que-nao-existe-123456"), HttpStatusCode.NotFound, "unknown public token");
+        await TestData.ConfigurePixAsync(admin, "cpf", sampleCpf, "Forge Academia", "São Paulo");
+        var configuredResponse = await admin.GetAsync("/api/settings/billing");
+        await ForgeClient.AssertStatusAsync(configuredResponse, HttpStatusCode.OK, "get billing settings");
+        var configured = await admin.JsonAsync(configuredResponse);
+        Assert.True(configured.GetProperty("configured").GetBoolean());
+        Assert.Equal("cpf", configured.GetProperty("pixKeyType").GetString());
+        Assert.Equal("12345678909", configured.GetProperty("pixKey").GetString());
+        Assert.Equal("Forge Academia", configured.GetProperty("pixHolderName").GetString());
+        Assert.Equal("São Paulo", configured.GetProperty("pixCity").GetString());
+        var preview = configured.GetProperty("preview");
+        var previewPayload = preview.GetProperty("payload").GetString()!;
+        Assert.StartsWith("000201", previewPayload);
+        Assert.Contains("12345678909", previewPayload);
+        Assert.StartsWith("data:image/png;base64,", preview.GetProperty("qrCodeDataUrl").GetString());
+        Assert.True(Convert.FromBase64String(preview.GetProperty("qrCodeDataUrl").GetString()!["data:image/png;base64,".Length..]).Length > 100);
 
-        var detail = await TestData.GetInvoiceAsync(admin, invoiceId);
-        Assert.Equal("chk_test_002", detail.GetProperty("activeCheckout").GetProperty("checkoutId").GetString());
-        Assert.Equal(2, detail.GetProperty("payments").GetArrayLength());
-        var statuses = detail.GetProperty("payments").EnumerateArray().Select(p => p.GetProperty("status").GetString()).ToList();
-        Assert.Contains("Pending", statuses);
-        Assert.Contains("Cancelled", statuses);
+        var detailResponse = await admin.GetAsync($"/api/invoices/{invoiceId}");
+        await ForgeClient.AssertStatusAsync(detailResponse, HttpStatusCode.OK, "invoice detail with pix");
+        var detail = await admin.JsonAsync(detailResponse);
+        Assert.True(detail.GetProperty("pixConfigured").GetBoolean());
+        var pix = detail.GetProperty("pix");
+        var payload = pix.GetProperty("payload").GetString()!;
+        Assert.StartsWith("000201", payload);
+        Assert.Contains("br.gov.bcb.pix", payload);
+        Assert.Contains("12345678909", payload);
+        Assert.Contains("5406129.90", payload);
+        Assert.Contains("FORGE" + invoiceId.ToString("N")[..20].ToUpperInvariant(), payload);
+        Assert.EndsWith("6304", payload[..^4]);
+        Assert.Equal(payload[^4..], Crc16(payload[..^4]).ToString("X4"));
+        var png = Convert.FromBase64String(pix.GetProperty("qrCodeDataUrl").GetString()!["data:image/png;base64,".Length..]);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png[..8]);
 
-        // Expired checkout link is no longer honored
-        using (var scope = factory.Services.CreateScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var payment = await db.Payments.SingleAsync(p => p.ProviderCheckoutId == "chk_test_002");
-            payment.ExpiresAt = factory.Clock.UtcNow.AddMinutes(-5);
-            await db.SaveChangesAsync();
-        }
+        // Paid invoices no longer expose a Pix QR code.
+        await ForgeClient.AssertSuccessAsync(
+            await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Pix", paidDate = "2026-06-10", notes = (string?)null }),
+            "pay invoice with pix");
+        var paidDetail = await TestData.GetInvoiceAsync(admin, invoiceId);
+        Assert.Equal("Paid", paidDetail.GetProperty("status").GetString());
+        Assert.True(paidDetail.GetProperty("pixConfigured").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, paidDetail.GetProperty("pix").ValueKind);
 
-        await ForgeClient.AssertStatusAsync(await anonymous.GetAsync(secondPublicPath), HttpStatusCode.NotFound, "expired public link");
-        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/checkout"), HttpStatusCode.OK, "fresh checkout after expiry");
-        Assert.Equal("chk_test_003", (await TestData.GetInvoiceAsync(admin, invoiceId)).GetProperty("activeCheckout").GetProperty("checkoutId").GetString());
-
-        // Pay the invoice manually: pending online checkout is cancelled remotely
-        await ForgeClient.AssertSuccessAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Cash", paidDate = "2026-06-10", notes = (string?)null }), "manual payment cancels checkout");
-        Assert.Contains("chk_test_003", factory.Payments.CancelledCheckouts);
-        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/checkout"), HttpStatusCode.BadRequest, "checkout for paid invoice");
-
-        // Unconfigured gateway is reported clearly
-        var (_, _, otherInvoiceId) = await TestData.CreateStudentWithInvoiceAsync(admin, "Bruno Ferreira Lima", "+5511987650102", "bruno@forge.test", 10);
-        factory.Payments.IsConfigured = false;
-        var unavailable = await admin.PostAsync($"/api/invoices/{otherInvoiceId}/checkout");
-        await ForgeClient.AssertStatusAsync(unavailable, HttpStatusCode.BadRequest, "checkout without gateway");
-        Assert.Contains("não está configurada", (await unavailable.Content.ReadAsStringAsync()).ToLowerInvariant());
-        factory.Payments.IsConfigured = true;
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Contains(await db.AuditLogs.Select(a => a.Action).ToListAsync(), a => a == "settings.billing_update");
     }
 
-    [Fact]
-    public async Task Asaas_webhooks_are_authenticated_idempotent_and_refunds_reopen_invoices()
+    private static ushort Crc16(string value)
     {
-        using var factory = new ForgeApiFactory();
-        var admin = await new ForgeClient(factory).LoginAdminAsync();
-        var (_, _, invoiceId) = await TestData.CreateStudentWithInvoiceAsync(admin, "Ana Clara Souza", "+5511987650101", "ana@forge.test");
-        var customer = new ForgeClient(factory);
-
-        var checkout = await admin.JsonAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/checkout"));
-        var checkoutId = checkout.GetProperty("checkoutId").GetString()!;
-
-        // Queue a reminder that must be cancelled once the invoice is paid
-        var reminder = await admin.PostAsync($"/api/invoices/{invoiceId}/whatsapp-reminder");
-        await ForgeClient.AssertStatusAsync(reminder, HttpStatusCode.OK, "queue manual reminder");
-        Assert.Equal("Queued", (await TestData.GetInvoiceAsync(admin, invoiceId)).GetProperty("whatsAppMessages")[0].GetProperty("status").GetString());
-
-        var paidEvent = """
-        {"id":"evt_001","event":"CHECKOUT_PAID","checkout":{"id":"__CHECKOUT__","externalReference":"__INVOICE__","payment":{"id":"pay_123","value":129.90,"paymentDate":"2026-06-10"}}}
-        """.Replace("__CHECKOUT__", checkoutId).Replace("__INVOICE__", invoiceId.ToString());
-
-        await ForgeClient.AssertStatusAsync(await customer.PostRawAsync("/api/webhooks/payments/asaas", paidEvent), HttpStatusCode.Unauthorized, "webhook without token");
-        await ForgeClient.AssertStatusAsync(await customer.PostRawAsync("/api/webhooks/payments/asaas", paidEvent, TestData.AsaasHeaders("wrong-token")), HttpStatusCode.Unauthorized, "webhook with wrong token");
-        await ForgeClient.AssertStatusAsync(await customer.PostRawAsync("/api/webhooks/payments/asaas", "{not-json", TestData.AsaasHeaders()), HttpStatusCode.BadRequest, "webhook with invalid JSON");
-
-        var accepted = await customer.PostRawAsync("/api/webhooks/payments/asaas", paidEvent, TestData.AsaasHeaders());
-        await ForgeClient.AssertStatusAsync(accepted, HttpStatusCode.OK, "valid CHECKOUT_PAID webhook");
-        Assert.True((await customer.JsonAsync(accepted)).GetProperty("received").GetBoolean());
-
-        var detail = await TestData.GetInvoiceAsync(admin, invoiceId);
-        Assert.Equal("Paid", detail.GetProperty("status").GetString());
-        Assert.Equal("Online", detail.GetProperty("paymentMethod").GetString());
-        Assert.Equal("pay_123", detail.GetProperty("confirmedPayment").GetProperty("providerPaymentId").GetString());
-        Assert.Equal("Online", detail.GetProperty("confirmedPayment").GetProperty("source").GetString());
-        Assert.Equal("Cancelled", detail.GetProperty("whatsAppMessages")[0].GetProperty("status").GetString());
-        Assert.Equal(1, detail.GetProperty("payments").EnumerateArray().Count(p => p.GetProperty("status").GetString() == "Confirmed"));
-
-        // Exact replay is ignored
-        await ForgeClient.AssertStatusAsync(await customer.PostRawAsync("/api/webhooks/payments/asaas", paidEvent, TestData.AsaasHeaders()), HttpStatusCode.OK, "replayed webhook");
-        using (var scope = factory.Services.CreateScope())
+        ushort crc = 0xFFFF;
+        foreach (var character in value)
         {
-            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            Assert.Equal(1, await db.ProcessedWebhookEvents.CountAsync(e => e.Provider == "Asaas"));
-            Assert.Equal(1, await db.Payments.CountAsync(p => p.InvoiceId == invoiceId && p.Status == PaymentStatus.Confirmed));
-            Assert.Contains(await db.AuditLogs.Select(a => a.Action).ToListAsync(), a => a == "payment.online_confirmed");
+            crc ^= (ushort)(character << 8);
+            for (var bit = 0; bit < 8; bit++)
+            {
+                crc = (crc & 0x8000) != 0 ? (ushort)((crc << 1) ^ 0x1021) : (ushort)(crc << 1);
+            }
         }
 
-        // Different event id for the same paid checkout is also idempotent on business state
-        var duplicatePaid = paidEvent.Replace("evt_001", "evt_002");
-        await ForgeClient.AssertStatusAsync(await customer.PostRawAsync("/api/webhooks/payments/asaas", duplicatePaid, TestData.AsaasHeaders()), HttpStatusCode.OK, "duplicate paid webhook with new event id");
-        using (var scope = factory.Services.CreateScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            Assert.Equal(2, await db.ProcessedWebhookEvents.CountAsync(e => e.Provider == "Asaas"));
-            Assert.Equal(1, await db.Payments.CountAsync(p => p.InvoiceId == invoiceId && p.Status == PaymentStatus.Confirmed));
-        }
-
-        // Refund webhook reopens the invoice
-        var refundEvent = """
-        {"id":"evt_003","event":"PAYMENT_REFUNDED","payment":{"id":"pay_123","externalReference":"__INVOICE__"}}
-        """.Replace("__INVOICE__", invoiceId.ToString());
-        await ForgeClient.AssertStatusAsync(await customer.PostRawAsync("/api/webhooks/payments/asaas", refundEvent, TestData.AsaasHeaders()), HttpStatusCode.OK, "refund webhook");
-        var afterRefund = await TestData.GetInvoiceAsync(admin, invoiceId);
-        Assert.Equal("Pending", afterRefund.GetProperty("status").GetString());
-        Assert.Equal(JsonValueKind.Null, afterRefund.GetProperty("paidAt").ValueKind);
-        Assert.All(afterRefund.GetProperty("payments").EnumerateArray(), p => Assert.Equal("Refunded", p.GetProperty("status").GetString()));
-
-        // Invoice can be settled offline after the refund
-        await ForgeClient.AssertSuccessAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "BankTransfer", paidDate = "2026-06-10", notes = "PIX manual" }), "pay after refund");
-        Assert.Equal("Paid", (await TestData.GetInvoiceAsync(admin, invoiceId)).GetProperty("status").GetString());
-
-        // PAYMENT_RECEIVED event confirms a pending online payment even without a checkout event
-        var (_, _, secondInvoiceId) = await TestData.CreateStudentWithInvoiceAsync(admin, "Bruno Ferreira Lima", "+5511987650102", "bruno@forge.test", 10);
-        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{secondInvoiceId}/checkout"), HttpStatusCode.OK, "second invoice checkout");
-        var receivedEvent = """
-        {"id":"evt_004","event":"PAYMENT_RECEIVED","payment":{"id":"pay_456","externalReference":"__INVOICE__","value":129.90,"paymentDate":"2026-06-10"}}
-        """.Replace("__INVOICE__", secondInvoiceId.ToString());
-        await ForgeClient.AssertStatusAsync(await customer.PostRawAsync("/api/webhooks/payments/asaas", receivedEvent, TestData.AsaasHeaders()), HttpStatusCode.OK, "PAYMENT_RECEIVED webhook");
-        var secondDetail = await TestData.GetInvoiceAsync(admin, secondInvoiceId);
-        Assert.Equal("Paid", secondDetail.GetProperty("status").GetString());
-        Assert.Equal("pay_456", secondDetail.GetProperty("confirmedPayment").GetProperty("providerPaymentId").GetString());
-
-        // Checkout expired event only closes the pending payment
-        var (_, _, thirdInvoiceId) = await TestData.CreateStudentWithInvoiceAsync(admin, "Carla Mendes Rocha", "+5511987650103", "carla@forge.test", 10);
-        var thirdCheckout = await admin.JsonAsync(await admin.PostAsync($"/api/invoices/{thirdInvoiceId}/checkout"));
-        var expiredEvent = """
-        {"id":"evt_005","event":"CHECKOUT_EXPIRED","checkout":{"id":"__CHECKOUT__","externalReference":"__INVOICE__"}}
-        """.Replace("__CHECKOUT__", thirdCheckout.GetProperty("checkoutId").GetString()!).Replace("__INVOICE__", thirdInvoiceId.ToString());
-        await ForgeClient.AssertStatusAsync(await customer.PostRawAsync("/api/webhooks/payments/asaas", expiredEvent, TestData.AsaasHeaders()), HttpStatusCode.OK, "CHECKOUT_EXPIRED webhook");
-        var thirdDetail = await TestData.GetInvoiceAsync(admin, thirdInvoiceId);
-        Assert.Equal("Pending", thirdDetail.GetProperty("status").GetString());
-        Assert.Equal("Cancelled", thirdDetail.GetProperty("payments")[0].GetProperty("status").GetString());
-        Assert.Equal(JsonValueKind.Null, thirdDetail.GetProperty("activeCheckout").ValueKind);
+        return crc;
     }
 
     [Fact]
-    public async Task Reception_cannot_cancel_or_refund_while_admin_can_and_reconciliation_confirms_payments()
+    public async Task Reception_can_record_payments_but_only_admin_can_undo_or_cancel()
     {
         using var factory = new ForgeApiFactory();
         var admin = await new ForgeClient(factory).LoginAdminAsync();
@@ -277,72 +254,61 @@ public sealed class BillingAndDashboardTests
 
         var (_, _, invoiceId) = await TestData.CreateStudentWithInvoiceAsync(admin, "Ana Clara Souza", "+5511987650101", "ana@forge.test");
 
-        // Reception can create checkouts
-        var checkout = await reception.PostAsync($"/api/invoices/{invoiceId}/checkout");
-        await ForgeClient.AssertStatusAsync(checkout, HttpStatusCode.OK, "reception creates checkout");
-        var checkoutId = (await reception.JsonAsync(checkout)).GetProperty("checkoutId").GetString()!;
-        var paymentId = (await reception.JsonAsync(checkout)).GetProperty("paymentId").GetGuid();
+        // Reception cannot manage billing settings or WhatsApp automation.
+        await ForgeClient.AssertStatusAsync(await reception.GetAsync("/api/settings/billing"), HttpStatusCode.Forbidden, "reception reads billing settings");
+        await ForgeClient.AssertStatusAsync(await reception.PutAsync("/api/settings/billing", new { pixKeyType = "cpf", pixKey = "12345678909", pixHolderName = "Forge", pixCity = "São Paulo" }), HttpStatusCode.Forbidden, "reception updates billing settings");
+        await ForgeClient.AssertStatusAsync(await reception.GetAsync("/api/settings/whatsapp"), HttpStatusCode.Forbidden, "reception reads whatsapp settings");
 
-        // Reconciliation picks up a paid status from the provider
-        factory.Payments.StatusQueue.Enqueue(new CheckoutStatusResult(
-            GatewayCheckoutStatus.Paid, "pay_recon_1", 129.90m, factory.Clock.UtcNow, "{\"status\":\"PAID\"}"));
-        factory.Clock.UtcNow = factory.Clock.UtcNow.AddMinutes(2);
+        // Payment method is still mandatory for reception.
+        await ForgeClient.AssertStatusAsync(await reception.PostAsync($"/api/invoices/{invoiceId}/pay", new { paidDate = "2026-06-10", notes = (string?)null }), HttpStatusCode.BadRequest, "reception payment without method");
+
+        var paid = await reception.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Cash", paidDate = "2026-06-10", notes = "Recebido na recepção" });
+        await ForgeClient.AssertStatusAsync(paid, HttpStatusCode.OK, "reception records payment");
+        var paidJson = await reception.JsonAsync(paid);
+        Assert.Equal("Paid", paidJson.GetProperty("status").GetString());
+        var paymentId = paidJson.GetProperty("confirmedPayment").GetProperty("id").GetGuid();
 
         using (var scope = factory.Services.CreateScope())
         {
-            var billing = scope.ServiceProvider.GetRequiredService<BillingService>();
-            await billing.ReconcilePendingPaymentsAsync();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var payment = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == paymentId);
+            var receptionUser = await db.Users.AsNoTracking().SingleAsync(u => u.Email == receptionEmail);
+            Assert.Equal(receptionUser.Id, payment.CreatedByUserId);
+            Assert.Equal(PaymentMethod.Cash, payment.Method);
         }
 
-        var reconciled = await TestData.GetInvoiceAsync(admin, invoiceId);
-        Assert.Equal("Paid", reconciled.GetProperty("status").GetString());
-        Assert.Equal("Online", reconciled.GetProperty("paymentMethod").GetString());
-        Assert.Equal("pay_recon_1", reconciled.GetProperty("confirmedPayment").GetProperty("providerPaymentId").GetString());
-
-        // Reception cannot refund or cancel; admin can
-        await ForgeClient.AssertStatusAsync(await reception.PostAsync($"/api/payments/{paymentId}/refund"), HttpStatusCode.Forbidden, "reception refund");
+        // Reception cannot undo payments or cancel invoices; admin can.
+        await ForgeClient.AssertStatusAsync(await reception.PostAsync($"/api/payments/{paymentId}/undo"), HttpStatusCode.Forbidden, "reception undo");
         await ForgeClient.AssertStatusAsync(await reception.PostAsync($"/api/invoices/{invoiceId}/cancel"), HttpStatusCode.Forbidden, "reception cancel");
 
-        var refund = await admin.PostAsync($"/api/payments/{paymentId}/refund");
-        await ForgeClient.AssertStatusAsync(refund, HttpStatusCode.OK, "admin refunds online payment");
-        Assert.Equal("Pending", (await admin.JsonAsync(refund)).GetProperty("status").GetString());
-        Assert.Contains("pay_recon_1", factory.Payments.RefundedPayments);
+        var undo = await admin.PostAsync($"/api/payments/{paymentId}/undo");
+        await ForgeClient.AssertStatusAsync(undo, HttpStatusCode.OK, "admin undo payment");
+        Assert.Equal("Pending", (await admin.JsonAsync(undo)).GetProperty("status").GetString());
 
-        // Sync endpoint refreshes a single payment from the provider
-        var secondCheckout = await admin.JsonAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/checkout"));
-        Assert.NotEqual(checkoutId, secondCheckout.GetProperty("checkoutId").GetString());
-        factory.Payments.StatusResult = new CheckoutStatusResult(GatewayCheckoutStatus.Pending, null, null, null, "{}");
-        await ForgeClient.AssertStatusAsync(await reception.PostAsync($"/api/payments/{secondCheckout.GetProperty("paymentId").GetGuid()}/sync"), HttpStatusCode.OK, "reception syncs payment");
-        Assert.Equal("Pending", (await TestData.GetInvoiceAsync(admin, invoiceId)).GetProperty("status").GetString());
+        var paidAgain = await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "CreditCard", paidDate = "2026-06-10", notes = (string?)null });
+        await ForgeClient.AssertStatusAsync(paidAgain, HttpStatusCode.OK, "admin records payment");
+        var secondPaymentId = (await admin.JsonAsync(paidAgain)).GetProperty("confirmedPayment").GetProperty("id").GetGuid();
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/payments/{secondPaymentId}/undo"), HttpStatusCode.OK, "admin undo second payment");
 
-        // Cancel by admin closes local and remote checkout
         var cancelled = await admin.PostAsync($"/api/invoices/{invoiceId}/cancel");
         await ForgeClient.AssertStatusAsync(cancelled, HttpStatusCode.OK, "admin cancels invoice");
         var cancelledJson = await admin.JsonAsync(cancelled);
         Assert.Equal("Cancelled", cancelledJson.GetProperty("status").GetString());
-        Assert.Contains(secondCheckout.GetProperty("checkoutId").GetString()!, factory.Payments.CancelledCheckouts);
-        Assert.Contains(cancelledJson.GetProperty("payments").EnumerateArray(), p => p.GetProperty("status").GetString() == "Cancelled");
+        Assert.All(cancelledJson.GetProperty("payments").EnumerateArray(), p => Assert.Equal("Refunded", p.GetProperty("status").GetString()));
 
         var cancelledList = await admin.JsonAsync(await admin.GetAsync("/api/invoices?status=cancelled"));
         Assert.Equal(1, cancelledList.GetProperty("total").GetInt32());
         await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Cash", paidDate = "2026-06-10", notes = (string?)null }), HttpStatusCode.BadRequest, "paying a cancelled invoice");
-        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/checkout"), HttpStatusCode.BadRequest, "checkout for cancelled invoice");
         await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/cancel"), HttpStatusCode.BadRequest, "cancelling twice");
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{Guid.NewGuid()}/cancel"), HttpStatusCode.NotFound, "cancelling unknown invoice");
 
-        // Reconcile cancelled checkout result leaves invoice pending
-        var (_, _, thirdInvoiceId) = await TestData.CreateStudentWithInvoiceAsync(admin, "Bruno Ferreira Lima", "+5511987650102", "bruno@forge.test", 10);
-        var thirdCheckout = await admin.JsonAsync(await admin.PostAsync($"/api/invoices/{thirdInvoiceId}/checkout"));
-        factory.Payments.StatusQueue.Enqueue(new CheckoutStatusResult(GatewayCheckoutStatus.Cancelled, null, null, null, "{}"));
-        factory.Clock.UtcNow = factory.Clock.UtcNow.AddMinutes(2);
         using (var scope = factory.Services.CreateScope())
         {
-            await scope.ServiceProvider.GetRequiredService<BillingService>().ReconcilePendingPaymentsAsync();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var actions = await db.AuditLogs.Select(a => a.Action).ToListAsync();
+            Assert.Contains("payment.undo", actions);
+            Assert.Contains("invoice.cancel", actions);
         }
-
-        var thirdDetail = await TestData.GetInvoiceAsync(admin, thirdInvoiceId);
-        Assert.Equal("Pending", thirdDetail.GetProperty("status").GetString());
-        Assert.Equal("Cancelled", thirdDetail.GetProperty("payments")[0].GetProperty("status").GetString());
-        Assert.Equal(thirdCheckout.GetProperty("paymentId").GetGuid(), thirdDetail.GetProperty("payments")[0].GetProperty("id").GetGuid());
     }
 
     [Fact]
@@ -395,6 +361,7 @@ public sealed class BillingAndDashboardTests
         Assert.Equal(1, recentPayments.GetArrayLength());
         Assert.Equal("Ana Clara Souza", recentPayments[0].GetProperty("studentName").GetString());
         Assert.Equal(129.90m, recentPayments[0].GetProperty("amount").GetDecimal());
+        Assert.False(recentPayments[0].TryGetProperty("source", out _));
 
         var overdueInvoices = dashboard.GetProperty("overdueInvoices");
         Assert.Equal(1, overdueInvoices.GetArrayLength());
@@ -403,5 +370,10 @@ public sealed class BillingAndDashboardTests
         Assert.Equal(brunoInvoice.GetProperty("id").GetGuid(), overdueInvoices[0].GetProperty("id").GetGuid());
 
         Assert.Equal(0, dashboard.GetProperty("whatsApp").GetProperty("remindersThisMonth").GetInt32());
+        Assert.False(dashboard.GetProperty("whatsApp").GetProperty("configured").GetBoolean());
+
+        await TestData.ConfigurePixAsync(admin);
+        var configured = await admin.JsonAsync(await admin.GetAsync("/api/dashboard"));
+        Assert.True(configured.GetProperty("whatsApp").GetProperty("configured").GetBoolean());
     }
 }

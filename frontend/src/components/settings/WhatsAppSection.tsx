@@ -169,7 +169,7 @@ export function WhatsAppSection() {
 
   const missing: string[] = [];
   if (!data.integrationConfigured) missing.push('as credenciais da API oficial do WhatsApp (Meta)');
-  if (!data.paymentsConfigured) missing.push('as credenciais do Asaas para gerar o link de pagamento');
+  if (!data.pixConfigured) missing.push('a chave Pix em Configurações → Cobrança');
 
   return (
     <div className="space-y-6">
@@ -209,8 +209,8 @@ export function WhatsAppSection() {
               <div>
                 <p className="font-semibold">Integrações pendentes para o envio automático</p>
                 <p className="mt-0.5">
-                  Configure {missing.join(' e ')} no arquivo <code className="font-mono">.env</code> da API e reinicie os
-                  containers para habilitar a automação.
+                  Configure {missing.join(' e ')} para habilitar a automação. As credenciais da Meta ficam nas variáveis de
+                  ambiente da API; a chave Pix é cadastrada em Configurações → Cobrança.
                 </p>
               </div>
             </div>
@@ -355,9 +355,13 @@ export function WhatsAppSection() {
 
           <div className="rounded-2xl border border-cream-200 bg-white p-4">
             <p className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.16em] text-ink-400">
-              <MessageCircle className="h-3.5 w-3.5" /> Variáveis esperadas no template
+              <MessageCircle className="h-3.5 w-3.5" /> Estrutura esperada no template
             </p>
             <ul className="mt-3 grid gap-2 text-xs leading-relaxed text-ink-500 sm:grid-cols-2">
+              <li className="flex items-center gap-2">
+                <span className="rounded-md bg-cream-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-flame-700">Imagem</span>
+                Cabeçalho com o QR Code Pix da mensalidade
+              </li>
               <li className="flex items-center gap-2">
                 <code className="rounded-md bg-cream-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-flame-700">{'{{1}}'}</code>
                 Primeiro nome do aluno
@@ -371,14 +375,15 @@ export function WhatsAppSection() {
                 Data de vencimento (dd/mm/aaaa)
               </li>
               <li className="flex items-center gap-2">
-                <span className="rounded-md bg-cream-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-flame-700">Botão URL</span>
-                Token do link público de pagamento
+                <code className="rounded-md bg-cream-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-flame-700">{'{{4}}'}</code>
+                Valor da mensalidade (R$)
               </li>
             </ul>
             <p className="mt-3 text-[11.5px] leading-relaxed text-ink-400">
-              O botão de URL dinâmica do template deve apontar para{' '}
-              <code className="break-all font-mono text-ink-600">{data.publicPaymentBaseUrl}/&#123;token&#125;</code>. O aluno pode
-              responder <strong className="font-semibold text-ink-600">SAIR</strong>, <strong className="font-semibold text-ink-600">PARAR</strong>,{' '}
+              O template deve ter cabeçalho de <strong className="font-semibold text-ink-600">imagem</strong> e o corpo com as quatro
+              variáveis acima, sem botão de URL. A API gera o QR Code Pix localmente com a chave cadastrada em Configurações →
+              Cobrança e o envia como mídia no cabeçalho. O aluno pode responder{' '}
+              <strong className="font-semibold text-ink-600">SAIR</strong>, <strong className="font-semibold text-ink-600">PARAR</strong>,{' '}
               <strong className="font-semibold text-ink-600">CANCELAR</strong>, <strong className="font-semibold text-ink-600">STOP</strong> ou{' '}
               <strong className="font-semibold text-ink-600">DESCADASTRAR</strong> para deixar de receber lembretes.
             </p>

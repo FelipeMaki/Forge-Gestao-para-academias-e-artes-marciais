@@ -127,8 +127,22 @@ public static class TestData
             Encoding.UTF8.GetBytes(ForgeApiFactory.WhatsAppAppSecret),
             Encoding.UTF8.GetBytes(rawBody))).ToLowerInvariant();
 
-    public static Dictionary<string, string> AsaasHeaders(string? token = ForgeApiFactory.AsaasWebhookToken) =>
-        token is null ? [] : new Dictionary<string, string> { ["asaas-access-token"] = token };
+    public static async Task ConfigurePixAsync(
+        ForgeClient admin,
+        string keyType = "cnpj",
+        string key = "12.345.678/0001-90",
+        string holder = "Forge Academia",
+        string city = "São Paulo")
+    {
+        var response = await admin.PutAsync("/api/settings/billing", new
+        {
+            pixKeyType = keyType,
+            pixKey = key,
+            pixHolderName = holder,
+            pixCity = city,
+        });
+        await ForgeClient.AssertSuccessAsync(response, "configure pix");
+    }
 
     public static Dictionary<string, string> MetaSignatureHeaders(string? signature) =>
         signature is null ? [] : new Dictionary<string, string> { ["X-Hub-Signature-256"] = signature };

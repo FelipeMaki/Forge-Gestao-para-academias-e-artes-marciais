@@ -1,7 +1,8 @@
 # Política de segurança
 
-O Forge lida com dados pessoais de alunos, mensalidades, credenciais de acesso e integrações financeiras. Levamos
-a segurança a sério e agradecemos relatos responsáveis de vulnerabilidades.
+O Forge lida com dados pessoais de alunos, mensalidades, credenciais de acesso, chave Pix da academia e
+integração com o WhatsApp Cloud API. Levamos a segurança a sério e agradecemos relatos responsáveis de
+vulnerabilidades.
 
 ## Versões suportadas
 
@@ -26,8 +27,8 @@ O projeto é distribuído como uma aplicação única e recebe correções de se
    - versão/commit afetado e ambiente (navegador, sistema, forma de implantação);
    - sugestão de correção ou mitigação, se houver.
 
-Não inclua segredos reais, dados de alunos, credenciais de produção ou dumps do banco no relato. Se um segredo foi
-exposto, revogue-o imediatamente antes de reportar.
+Não inclua segredos reais, dados de alunos, credenciais de produção, chaves Pix ou dumps do banco no relato. Se um
+segredo foi exposto, revogue-o imediatamente antes de reportar.
 
 ## O que esperar
 
@@ -44,16 +45,18 @@ produção sem autorização por escrito.
 Estão no escopo, entre outros:
 
 - autenticação, sessões, CSRF, recuperação/troca de senha e controle de acesso (Administrador × Recepção);
-- exposição indevida de segredos, dados pessoais, dados financeiros ou tokens de pagamento;
+- exposição indevida de segredos, dados pessoais, dados financeiros ou da chave Pix;
 - injeção (SQL, comandos, XSS), validação de entrada e limites de requisição;
-- validação de webhooks do Asaas e do WhatsApp Cloud (assinatura, token e idempotência);
+- geração local do payload Pix/QR Code (BR Code EMV, CRC16) e sua entrega como imagem no template do WhatsApp;
+- validação do webhook do WhatsApp Cloud (assinatura HMAC-SHA256, verificação e idempotência);
 - configuração de containers, proxy Nginx, cabeçalhos de segurança e pipeline de CI.
 
 Fora do escopo:
 
 - engenharia social, phishing ou ataques físicos;
 - denegação de serviço volumétrica/brute force sem falha lógica associada;
-- vulnerabilidades em serviços de terceiros (Asaas, Meta, GitHub, provedor de hospedagem) sem impacto direto no Forge;
+- vulnerabilidades em serviços de terceiros (Meta, GitHub, provedor de hospedagem, aplicativo do banco receptor do
+  Pix) sem impacto direto no Forge;
 - relatos gerados apenas por scanners sem impacto demonstrável.
 
 ## Controles de segurança implementados
@@ -66,12 +69,16 @@ Fora do escopo:
   rate limits por cliente, limite de corpo (64 KB nas APIs, 512 KB nos webhooks) e respostas de erro em JSON.
 - **Senhas**: mínimo de 12 caracteres com maiúscula, minúscula, número, símbolo e 5 caracteres distintos; hash do
   ASP.NET Identity; bloqueio após 5 tentativas por 15 minutos.
-- **Integrações**: token do webhook Asaas comparado em tempo constante; assinatura HMAC-SHA256 do WhatsApp validada
-  sobre o corpo bruto; idempotência de eventos no PostgreSQL.
+- **Integrações**: o Forge não mantém gateway nem credenciais de pagamento; a cobrança Pix (BR Code EMV + CRC16 +
+  QR Code PNG) é gerada localmente com a chave cadastrada pelo Administrador, sem chamadas a APIs bancárias, e
+  nenhum dado de cartão é armazenado. No WhatsApp, a assinatura HMAC-SHA256 (`X-Hub-Signature-256`) é validada
+  sobre o corpo bruto, o token de verificação é comparado em tempo constante e os eventos são idempotentes no
+  PostgreSQL.
 - **Segredos**: somente em variáveis de ambiente; `.env` fora do Git; a interface nunca exibe valores de segredos.
+  A chave Pix fica em `GymSettings`, acessível apenas ao Administrador em Configurações → Cobrança, e é retornada
+  somente para esse perfil.
 - **Infraestrutura**: containers não-root com filesystem somente leitura, `cap_drop: ALL` e `no-new-privileges`;
-  cabeçalhos CSP/HSTS/COOP/`X-Frame-Options`/`nosniff`/`Referrer-Policy` centralizados no Nginx (com
-  `Referrer-Policy: no-referrer` no link público de pagamento).
+  cabeçalhos CSP/HSTS/COOP/`X-Frame-Options`/`nosniff`/`Referrer-Policy` centralizados no Nginx.
 - **Pipeline**: testes unitários e de integração com PostgreSQL real, smoke test, Playwright, `npm audit`, NuGet
   audit, gitleaks, Trivy (configuração de Dockerfiles e infraestrutura) e CodeQL no GitHub Actions, além de
   Dependabot semanal.

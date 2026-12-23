@@ -2,6 +2,7 @@ using System.Globalization;
 using Forge.Api.Data;
 using Forge.Api.Domain;
 using Forge.Api.Infrastructure;
+using Forge.Api.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace Forge.Api.Features.Dashboard;
@@ -10,7 +11,7 @@ public static class DashboardEndpoints
 {
     public static IEndpointRouteBuilder MapDashboardEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/dashboard", async (AppDbContext db, IAppClock clock, AppOptions appOptions) =>
+        app.MapGet("/api/dashboard", async (AppDbContext db, IAppClock clock, WhatsAppOptions whatsAppOptions) =>
         {
             var today = clock.Today;
             var monthStart = new DateOnly(today.Year, today.Month, 1);
@@ -63,7 +64,6 @@ public static class DashboardEndpoints
                     studentName = p.Invoice.Student.FullName,
                     amount = p.Amount,
                     method = p.Method,
-                    source = p.Source,
                     paidAt = p.PaidAt,
                 }).ToList();
 
@@ -101,6 +101,7 @@ public static class DashboardEndpoints
                 .ToListAsync();
             var remindersQueuedOrSent = whatsAppMessages.Count(m => m.Status is WhatsAppMessageStatus.Queued or WhatsAppMessageStatus.Sent or WhatsAppMessageStatus.Delivered or WhatsAppMessageStatus.Read);
             var remindersDelivered = whatsAppMessages.Count(m => m.Status is WhatsAppMessageStatus.Delivered or WhatsAppMessageStatus.Read);
+            var gym = await db.GymSettings.AsNoTracking().FirstOrDefaultAsync();
 
             return Results.Ok(new
             {
@@ -129,7 +130,7 @@ public static class DashboardEndpoints
                 {
                     remindersThisMonth = remindersQueuedOrSent,
                     deliveredThisMonth = remindersDelivered,
-                    configured = !string.IsNullOrWhiteSpace(appOptions.PublicAppUrl),
+                    configured = whatsAppOptions.IsConfigured && PixService.IsConfigured(gym),
                 },
             });
         }).RequireAuthorization();

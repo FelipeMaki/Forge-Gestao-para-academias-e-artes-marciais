@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext, type AuthContextValue } from '../auth/auth-context';
-import type { GymSettings, Modality, PaymentSettings, Plan, WhatsAppSettings } from '../lib/types';
+import type { BillingSettings, GymSettings, Modality, Plan, WhatsAppSettings } from '../lib/types';
 import { SettingsPage } from './SettingsPage';
 
 vi.mock('sonner', () => ({
@@ -38,17 +38,16 @@ const whatsapp: WhatsAppSettings = {
   sendWeekdaysOnly: true,
   updatedAt: '2026-12-21T10:00:00Z',
   integrationConfigured: false,
-  paymentsConfigured: false,
-  publicPaymentBaseUrl: 'http://localhost:8080/api/public/pay',
+  pixConfigured: false,
 };
 
-const payments: PaymentSettings = {
-  provider: 'Asaas',
+const billing: BillingSettings = {
+  pixKeyType: null,
+  pixKey: null,
+  pixHolderName: null,
+  pixCity: null,
   configured: false,
-  environment: 'sandbox',
-  webhookTokenConfigured: false,
-  webhookUrl: 'http://localhost:8080/api/webhooks/payments/asaas',
-  checkoutExpiryMinutes: 1440,
+  preview: null,
 };
 
 const modalities: Modality[] = [
@@ -114,7 +113,7 @@ describe('SettingsPage', () => {
       const method = (init?.method ?? 'GET').toUpperCase();
       if (url === '/api/settings/gym') return json(gym);
       if (url === '/api/settings/whatsapp') return json(whatsapp);
-      if (url === '/api/settings/payments') return json(payments);
+      if (url === '/api/settings/billing' && method === 'GET') return json(billing);
       if (url === '/api/auth/csrf') return json({});
       if (url === '/api/modalities' && method === 'GET') return json(modalities);
       if (url === '/api/plans' && method === 'GET') return json(plans);
@@ -155,20 +154,50 @@ describe('SettingsPage', () => {
     expect(fetchMock.mock.calls.some(([url]) => url === '/api/settings/gym')).toBe(true);
   });
 
-  it('switches sections and loads payment settings on demand', async () => {
+  it('switches sections and loads billing settings on demand', async () => {
     const user = userEvent.setup();
     renderSettings('/configuracoes');
 
     expect(await screen.findByText('Dados da academia')).toBeInTheDocument();
-    expect(fetchMock.mock.calls.some(([url]) => url === '/api/settings/payments')).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/settings/billing')).toBe(false);
 
-    await user.click(screen.getByRole('button', { name: 'Pagamentos' }));
+    await user.click(screen.getByRole('button', { name: 'Cobrança' }));
 
-    expect(await screen.findByText('Pagamentos online — Asaas')).toBeInTheDocument();
+    expect(await screen.findByText('Cobrança via Pix')).toBeInTheDocument();
     await waitFor(() => {
-      expect(fetchMock.mock.calls.some(([url]) => url === '/api/settings/payments')).toBe(true);
+      expect(fetchMock.mock.calls.some(([url]) => url === '/api/settings/billing')).toBe(true);
     });
-    expect(screen.getByRole('button', { name: 'Pagamentos' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('button', { name: 'Cobrança' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByText(/Pagamentos online/)).not.toBeInTheDocument();
+  });
+
+  it('shows the Pix preview QR Code when billing is configured', async () => {
+    billing.configured = true;
+    billing.pixKeyType = 'email';
+    billing.pixKey = 'financeiro@forge.test';
+    billing.pixHolderName = 'Forge Academia';
+    billing.pixCity = 'São Paulo';
+    billing.preview = {
+      payload: '00020126580014br.gov.bcb.pix0136financeiro@forge.test6304ABCD',
+      qrCodeDataUrl: 'data:image/png;base64,AAAA',
+    };
+    try {
+      renderSettings('/configuracoes?secao=cobranca');
+
+      const image = await screen.findByAltText('Pré-visualização do QR Code Pix');
+      expect(image).toHaveAttribute('src', 'data:image/png;base64,AAAA');
+      expect(screen.getByLabelText('Pix copia e cola de pré-visualização')).toHaveValue(
+        '00020126580014br.gov.bcb.pix0136financeiro@forge.test6304ABCD',
+      );
+      expect(screen.getByText('Configurado')).toBeInTheDocument();
+    } finally {
+      billing.configured = false;
+      billing.pixKeyType = null;
+      billing.pixKey = null;
+      billing.pixHolderName = null;
+      billing.pixCity = null;
+      billing.preview = null;
+    }
   });
 
   it('deletes an unused modality after confirmation', async () => {

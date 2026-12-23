@@ -213,38 +213,21 @@ export interface ClassPayload {
 /* -------------------------------------------------------------------------- */
 
 export type InvoiceStatus = 'Pending' | 'Paid' | 'Overdue' | 'Cancelled';
-export type PaymentMethod =
-  | 'Pix'
-  | 'CreditCard'
-  | 'Boleto'
-  | 'Cash'
-  | 'BankTransfer'
-  | 'CardInPerson'
-  | 'Other'
-  | 'Online';
-export type PaymentSource = 'Online' | 'Manual';
+export type PaymentMethod = 'Pix' | 'CreditCard' | 'DebitCard' | 'Cash' | 'BankTransfer' | 'Other';
 export type PaymentStatus = 'Pending' | 'Confirmed' | 'Refunded' | 'Failed' | 'Cancelled';
 export type WhatsAppMessageStatus = 'Queued' | 'Sent' | 'Delivered' | 'Read' | 'Failed' | 'Cancelled';
 export type WhatsAppTrigger = 'Automatic' | 'Manual';
 
-export interface CheckoutInfo {
-  paymentId: string;
-  checkoutId: string | null;
-  provider: string | null;
-  status: PaymentStatus;
-  checkoutUrl: string | null;
-  publicUrl: string | null;
-  expiresAt: string | null;
-  createdAt: string;
-}
-
 export interface ConfirmedPaymentInfo {
   id: string;
   method: PaymentMethod;
-  source: PaymentSource;
   paidAt: string | null;
   amount: number;
-  providerPaymentId: string | null;
+}
+
+export interface PixInfo {
+  payload: string;
+  qrCodeDataUrl: string;
 }
 
 export interface InvoiceListItem {
@@ -262,7 +245,6 @@ export interface InvoiceListItem {
   paidAt: string | null;
   paymentMethod: PaymentMethod | null;
   createdAt: string;
-  activeCheckout: CheckoutInfo | null;
   confirmedPayment: ConfirmedPaymentInfo | null;
   remindersCount: number;
   lastReminderAt: string | null;
@@ -273,14 +255,7 @@ export interface PaymentItem {
   id: string;
   amount: number;
   method: PaymentMethod;
-  source: PaymentSource;
   status: PaymentStatus;
-  provider: string | null;
-  providerCheckoutId: string | null;
-  providerPaymentId: string | null;
-  checkoutUrl: string | null;
-  publicUrl: string | null;
-  expiresAt: string | null;
   paidAt: string | null;
   createdAt: string;
   notes: string | null;
@@ -303,6 +278,8 @@ export interface WhatsAppMessageItem {
 
 export interface InvoiceDetail extends InvoiceListItem {
   notes: string | null;
+  pixConfigured: boolean;
+  pix: PixInfo | null;
   payments: PaymentItem[];
   whatsAppMessages: WhatsAppMessageItem[];
 }
@@ -355,7 +332,6 @@ export interface DashboardData {
     studentName: string;
     amount: number;
     method: PaymentMethod;
-    source: PaymentSource;
     paidAt: string;
   }[];
   overdueInvoices: {
@@ -406,17 +382,23 @@ export interface WhatsAppSettings {
   sendWeekdaysOnly: boolean;
   updatedAt: string;
   integrationConfigured: boolean;
-  paymentsConfigured: boolean;
-  publicPaymentBaseUrl: string;
+  pixConfigured: boolean;
 }
 
-export interface PaymentSettings {
-  provider: string;
+export type PixKeyType = 'cpf' | 'cnpj' | 'email' | 'phone' | 'random';
+
+export interface PixPreview {
+  payload: string;
+  qrCodeDataUrl: string;
+}
+
+export interface BillingSettings {
+  pixKeyType: PixKeyType | null;
+  pixKey: string | null;
+  pixHolderName: string | null;
+  pixCity: string | null;
   configured: boolean;
-  environment: 'sandbox' | 'production';
-  webhookTokenConfigured: boolean;
-  webhookUrl: string;
-  checkoutExpiryMinutes: number;
+  preview: PixPreview | null;
 }
 
 export interface UserItem {
@@ -441,4 +423,17 @@ export interface AuditLogItem {
 
 export interface MessageResponse {
   message: string;
+}
+
+export interface WhatsAppChargeResponse {
+  message: string;
+  messageId: string;
+  status: WhatsAppMessageStatus;
+  errorMessage: string | null;
+  invoiceId: string;
+  referenceMonth: string;
+  dueDate: string;
+  amount: number;
+  sentAt: string | null;
+  createdAt: string;
 }

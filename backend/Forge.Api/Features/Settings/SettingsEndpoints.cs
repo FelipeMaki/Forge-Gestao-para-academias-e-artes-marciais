@@ -31,6 +31,12 @@ public sealed record UpdateWhatsAppSettingsRequest(
     string SendWindowEnd,
     bool SendWeekdaysOnly);
 
+public sealed record BillingSettingsRequest(
+    string? PixKeyType,
+    string? PixKey,
+    string? PixHolderName,
+    string? PixCity);
+
 public static partial class SettingsEndpoints
 {
     [GeneratedRegex("^[a-z0-9_]{1,120}$")]
@@ -97,15 +103,77 @@ public static partial class SettingsEndpoints
             return Results.Ok(gym);
         });
 
+        settings.MapGet("/billing", async (AppDbContext db) =>
+        {
+            var gym = await db.GymSettings.AsNoTracking().FirstAsync();
+            return Results.Ok(ToBillingDto(gym));
+        });
+
+        settings.MapPut("/billing", async (
+            BillingSettingsRequest request,
+            AppDbContext db,
+            AuditService audit,
+            IAppClock clock) =>
+        {
+            var rawType = Input.Clean(request.PixKeyType)?.ToLowerInvariant();
+            var rawKey = Input.Clean(request.PixKey);
+            var holder = Input.Clean(request.PixHolderName);
+            var city = Input.Clean(request.PixCity);
+
+            var hasAnyValue = rawType is not null || rawKey is not null || holder is not null || city is not null;
+            var gym = await db.GymSettings.FirstAsync();
+
+            if (!hasAnyValue)
+            {
+                gym.PixKeyType = null;
+                gym.PixKey = null;
+                gym.PixHolderName = null;
+                gym.PixCity = null;
+                gym.UpdatedAt = clock.UtcNow;
+                audit.Add(db, "settings.billing_update", "GymSettings", 1, new { pixConfigured = false });
+                await db.SaveChangesAsync();
+                return Results.Ok(ToBillingDto(gym));
+            }
+
+            if (rawType is null || !PixService.IsValidKeyType(rawType))
+            {
+                return ApiResults.BadRequest("Selecione um tipo de chave Pix válido.");
+            }
+
+            var normalizedKey = PixService.NormalizeKey(rawType, rawKey);
+            if (normalizedKey is null)
+            {
+                return ApiResults.BadRequest("Informe uma chave Pix válida para o tipo selecionado.");
+            }
+
+            if (holder is null || holder.Length > 60 || PixService.NormalizeEmvText(holder, 25).Length == 0)
+            {
+                return ApiResults.BadRequest("Informe o nome do recebedor com até 60 caracteres.");
+            }
+
+            if (city is null || city.Length > 40 || PixService.NormalizeEmvText(city, 15).Length == 0)
+            {
+                return ApiResults.BadRequest("Informe a cidade do recebedor com até 40 caracteres.");
+            }
+
+            gym.PixKeyType = rawType;
+            gym.PixKey = normalizedKey;
+            gym.PixHolderName = holder;
+            gym.PixCity = city;
+            gym.UpdatedAt = clock.UtcNow;
+            audit.Add(db, "settings.billing_update", "GymSettings", 1, new { pixKeyType = rawType, pixConfigured = true });
+            await db.SaveChangesAsync();
+            return Results.Ok(ToBillingDto(gym));
+        });
+
         settings.MapGet("/whatsapp", async (
             AppDbContext db,
             WhatsAppService whatsApp,
-            WhatsAppOptions whatsAppOptions,
-            PaymentOptions paymentOptions,
-            AppOptions appOptions) =>
+            WhatsAppOptions whatsAppOptions) =>
         {
             var current = await whatsApp.GetSettingsAsync();
-            return Results.Ok(ToWhatsAppDto(current, whatsAppOptions, paymentOptions, appOptions));
+            var gym = await db.GymSettings.AsNoTracking().FirstOrDefaultAsync();
+            return Results.Ok(ToWhatsAppDto(current, whatsAppOptions, PixService.IsConfigured(gym)));
         });
 
         settings.MapPut("/whatsapp", async (
@@ -113,8 +181,6 @@ public static partial class SettingsEndpoints
             AppDbContext db,
             WhatsAppService whatsApp,
             WhatsAppOptions whatsAppOptions,
-            PaymentOptions paymentOptions,
-            AppOptions appOptions,
             AuditService audit,
             IAppClock clock) =>
         {
@@ -164,28 +230,14 @@ public static partial class SettingsEndpoints
             current.UpdatedAt = clock.UtcNow;
             audit.Add(db, "settings.whatsapp_update", "WhatsAppSettings", 1, new { current.Enabled, current.TemplateName, days, current.MaxRemindersPerInvoice });
             await db.SaveChangesAsync();
-            return Results.Ok(ToWhatsAppDto(current, whatsAppOptions, paymentOptions, appOptions));
+            var gym = await db.GymSettings.AsNoTracking().FirstOrDefaultAsync();
+            return Results.Ok(ToWhatsAppDto(current, whatsAppOptions, PixService.IsConfigured(gym)));
         });
 
         settings.MapPost("/whatsapp/test", async (IWhatsAppGateway gateway) =>
         {
             var result = await gateway.TestConnectionAsync(CancellationToken.None);
             return Results.Ok(result);
-        });
-
-        settings.MapGet("/payments", (PaymentOptions paymentOptions, AppOptions appOptions) =>
-        {
-            var configured = !string.IsNullOrWhiteSpace(paymentOptions.AsaasApiKey) && !string.IsNullOrWhiteSpace(paymentOptions.AsaasBaseUrl);
-            var isSandbox = paymentOptions.AsaasBaseUrl.Contains("sandbox", StringComparison.OrdinalIgnoreCase);
-            return Results.Ok(new
-            {
-                provider = paymentOptions.Provider,
-                configured,
-                environment = isSandbox ? "sandbox" : "production",
-                webhookTokenConfigured = !string.IsNullOrWhiteSpace(paymentOptions.AsaasWebhookToken),
-                webhookUrl = $"{appOptions.PublicAppUrl.TrimEnd('/')}/api/webhooks/payments/asaas",
-                checkoutExpiryMinutes = paymentOptions.CheckoutExpiryMinutes,
-            });
         });
 
         var auditGroup = app.MapGroup("/api/audit").WithTags("Auditoria").RequireAuthorization("AdminOnly");
@@ -215,8 +267,7 @@ public static partial class SettingsEndpoints
     private static object ToWhatsAppDto(
         WhatsAppSettings settings,
         WhatsAppOptions whatsAppOptions,
-        PaymentOptions paymentOptions,
-        AppOptions appOptions)
+        bool pixConfigured)
     {
         return new
         {
@@ -230,8 +281,40 @@ public static partial class SettingsEndpoints
             sendWeekdaysOnly = settings.SendWeekdaysOnly,
             updatedAt = settings.UpdatedAt,
             integrationConfigured = whatsAppOptions.IsConfigured,
-            paymentsConfigured = !string.IsNullOrWhiteSpace(paymentOptions.AsaasApiKey) && !string.IsNullOrWhiteSpace(paymentOptions.AsaasBaseUrl),
-            publicPaymentBaseUrl = $"{appOptions.PublicAppUrl.TrimEnd('/')}/api/public/pay",
+            pixConfigured,
+        };
+    }
+
+    private static object ToBillingDto(GymSettings gym)
+    {
+        var configured = PixService.IsConfigured(gym);
+        object? preview = null;
+        if (configured)
+        {
+            try
+            {
+                var pixService = new PixService();
+                var payload = pixService.BuildPayload(gym, null, "FORGEPREVIEW");
+                preview = new
+                {
+                    payload,
+                    qrCodeDataUrl = pixService.ToDataUrl(payload),
+                };
+            }
+            catch (InvalidOperationException)
+            {
+                preview = null;
+            }
+        }
+
+        return new
+        {
+            pixKeyType = gym.PixKeyType,
+            pixKey = gym.PixKey,
+            pixHolderName = gym.PixHolderName,
+            pixCity = gym.PixCity,
+            configured,
+            preview,
         };
     }
 }

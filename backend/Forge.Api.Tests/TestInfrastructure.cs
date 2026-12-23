@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Forge.Api.Infrastructure;
-using Forge.Api.Integrations.Payments;
 using Forge.Api.Integrations.WhatsApp;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -45,62 +44,22 @@ public sealed class TestClock : IAppClock
         UtcNow = new DateTimeOffset(year, month, day, hour, minute, 0, SaoPauloOffset).ToUniversalTime();
 }
 
-public sealed class FakePaymentGateway : IPaymentGateway
-{
-    private int _checkoutCounter;
-
-    public string Provider => "Asaas";
-    public bool IsConfigured { get; set; } = true;
-    public List<string> CancelledCheckouts { get; } = [];
-    public List<string> RefundedPayments { get; } = [];
-    public CheckoutStatusResult? StatusResult { get; set; }
-    public Queue<CheckoutStatusResult> StatusQueue { get; } = new();
-
-    public Task<CheckoutResult> CreateCheckoutAsync(CheckoutRequest request, CancellationToken ct)
-    {
-        var number = Interlocked.Increment(ref _checkoutCounter);
-        var id = $"chk_test_{number:000}";
-        return Task.FromResult(new CheckoutResult(
-            Provider,
-            id,
-            $"https://sandbox.asaas.com/checkout/{id}",
-            DateTimeOffset.UtcNow.AddHours(24),
-            $"{{\"id\":\"{id}\",\"link\":\"https://sandbox.asaas.com/checkout/{id}\"}}"));
-    }
-
-    public Task<CheckoutStatusResult> GetCheckoutStatusAsync(string checkoutId, CancellationToken ct)
-    {
-        if (StatusQueue.Count > 0)
-        {
-            return Task.FromResult(StatusQueue.Dequeue());
-        }
-
-        return Task.FromResult(StatusResult ?? new CheckoutStatusResult(GatewayCheckoutStatus.Pending, null, null, null, "{}"));
-    }
-
-    public Task CancelCheckoutAsync(string checkoutId, CancellationToken ct)
-    {
-        CancelledCheckouts.Add(checkoutId);
-        return Task.CompletedTask;
-    }
-
-    public Task RefundPaymentAsync(string paymentId, CancellationToken ct)
-    {
-        RefundedPayments.Add(paymentId);
-        return Task.CompletedTask;
-    }
-}
-
 public sealed class FakeWhatsAppGateway : IWhatsAppGateway
 {
     private int _messageCounter;
 
     public bool IsConfigured { get; set; } = true;
+    public Exception? SendException { get; set; }
     public List<WhatsAppTemplateMessage> Sent { get; } = [];
     public WhatsAppConnectionResult ConnectionResult { get; set; } = new(true, "5511999990000", "Forge Test", null);
 
     public Task<WhatsAppSendResult> SendTemplateAsync(WhatsAppTemplateMessage message, CancellationToken ct)
     {
+        if (SendException is not null)
+        {
+            throw SendException;
+        }
+
         Sent.Add(message);
         var number = Interlocked.Increment(ref _messageCounter);
         return Task.FromResult(new WhatsAppSendResult($"wamid.test.{number}", "{\"messages\":[{\"id\":\"wamid.test\"}]}"));
@@ -113,7 +72,6 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
 {
     public const string AdminEmail = "admin@forge.test";
     public const string AdminPassword = "Forge@2026!TestAdmin";
-    public const string AsaasWebhookToken = "test-asaas-webhook-token";
     public const string WhatsAppAppSecret = "test-whatsapp-app-secret";
     public const string WhatsAppVerifyToken = "test-whatsapp-verify-token";
 
@@ -127,7 +85,6 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
 
     public bool ForceAdminPasswordChange { get; }
     public TestClock Clock { get; } = new();
-    public FakePaymentGateway Payments { get; } = new();
     public FakeWhatsAppGateway WhatsApp { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -143,9 +100,6 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
                 ["SEED_DEMO_DATA"] = "false",
                 ["PUBLIC_APP_URL"] = "http://localhost:8080",
                 ["APP_TIMEZONE"] = "America/Sao_Paulo",
-                ["ASAAS_API_KEY"] = "test-asaas-key",
-                ["ASAAS_BASE_URL"] = "https://api-sandbox.asaas.com/v3",
-                ["ASAAS_WEBHOOK_TOKEN"] = AsaasWebhookToken,
                 ["WHATSAPP_PHONE_NUMBER_ID"] = "1234567890",
                 ["WHATSAPP_ACCESS_TOKEN"] = "test-whatsapp-token",
                 ["WHATSAPP_APP_SECRET"] = WhatsAppAppSecret,
@@ -163,8 +117,6 @@ public sealed class ForgeApiFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<IAppClock>();
             services.AddSingleton<IAppClock>(Clock);
-            services.RemoveAll<IPaymentGateway>();
-            services.AddSingleton<IPaymentGateway>(Payments);
             services.RemoveAll<IWhatsAppGateway>();
             services.AddSingleton<IWhatsAppGateway>(WhatsApp);
             // TestServer has no real socket, so a header lets tests simulate the proxy's remote IP

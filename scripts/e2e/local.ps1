@@ -104,7 +104,6 @@ function New-ForgePassword {
 $dbPassword = New-ForgePassword
 $adminPassword = New-ForgePassword
 $receptionPassword = New-ForgePassword
-$asaasWebhookToken = 'e2e-asaas-' + (New-ForgeRandomString -Length 24)
 $whatsappAppSecret = 'e2e-whatsapp-' + (New-ForgeRandomString -Length 24)
 $whatsappVerifyToken = 'e2e-verify-' + (New-ForgeRandomString -Length 24)
 
@@ -135,7 +134,6 @@ $overrides = [ordered]@{
   E2E_ADMIN_PASSWORD = $adminPassword
   E2E_RECEPTION_EMAIL = $receptionEmail
   E2E_RECEPTION_PASSWORD = $receptionPassword
-  E2E_ASAAS_WEBHOOK_TOKEN = $asaasWebhookToken
   E2E_WHATSAPP_APP_SECRET = $whatsappAppSecret
 }
 foreach ($key in $overrides.Keys) {
@@ -160,13 +158,7 @@ $envLines = @(
   'TRUSTED_PROXIES=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16,127.0.0.1/8,::1/128'
   'COOKIE_SECURE=same-as-request'
   'AUTOMATION_INTERVAL_SECONDS=60'
-  'PAYMENT_RECONCILE_MINUTES=5'
-  'PAYMENT_CHECKOUT_EXPIRY_MINUTES=1440'
   'WHATSAPP_SEND_DELAY_MS=300'
-  'PAYMENT_PROVIDER=Asaas'
-  'ASAAS_API_KEY='
-  'ASAAS_BASE_URL=https://api-sandbox.asaas.com/v3'
-  "ASAAS_WEBHOOK_TOKEN=$asaasWebhookToken"
   'WHATSAPP_PHONE_NUMBER_ID='
   'WHATSAPP_ACCESS_TOKEN='
   "WHATSAPP_APP_SECRET=$whatsappAppSecret"

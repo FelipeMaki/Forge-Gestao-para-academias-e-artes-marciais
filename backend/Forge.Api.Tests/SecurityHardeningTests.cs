@@ -231,24 +231,19 @@ public sealed class SecurityHardeningTests
     }
 
     [Fact]
-    public async Task Public_payment_links_are_rate_limited()
+    public async Task Removed_payment_gateway_endpoints_are_not_exposed()
     {
         using var factory = new ForgeApiFactory();
+        var admin = await new ForgeClient(factory).LoginAdminAsync();
         var anonymous = new ForgeClient(factory);
-        const string path = "/api/public/pay/nao-existe-token-1234567890";
 
-        for (var attempt = 1; attempt <= 60; attempt++)
-        {
-            var response = await anonymous.GetAsync(path);
-            await ForgeClient.AssertStatusAsync(response, HttpStatusCode.NotFound, $"public pay attempt {attempt}");
-        }
-
-        var throttled = await anonymous.GetAsync(path);
-        await ForgeClient.AssertStatusAsync(throttled, HttpStatusCode.TooManyRequests, "61st public pay request");
-        Assert.NotNull(ForgeClient.HeaderValue(throttled, "Retry-After"));
-        Assert.Equal("no-referrer", ForgeClient.HeaderValue(throttled, "Referrer-Policy"));
-        var body = await anonymous.JsonAsync(throttled);
-        Assert.Equal("rate_limited", body.GetProperty("code").GetString());
+        await ForgeClient.AssertStatusAsync(await anonymous.GetAsync("/api/public/pay/nao-existe-token-1234567890"), HttpStatusCode.Unauthorized, "removed public pay page is not reachable anonymously");
+        await ForgeClient.AssertStatusAsync(await admin.GetAsync("/api/public/pay/nao-existe-token-1234567890"), HttpStatusCode.NotFound, "removed public pay page");
+        await ForgeClient.AssertStatusAsync(await anonymous.PostRawAsync("/api/webhooks/payments/asaas", "{\"id\":\"evt_x\"}"), HttpStatusCode.Unauthorized, "removed Asaas webhook is not reachable anonymously");
+        await ForgeClient.AssertStatusAsync(await admin.GetAsync("/api/settings/payments"), HttpStatusCode.NotFound, "removed payment settings endpoint");
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{Guid.NewGuid()}/checkout"), HttpStatusCode.NotFound, "removed checkout endpoint");
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{Guid.NewGuid()}/sync"), HttpStatusCode.NotFound, "removed sync endpoint");
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/payments/{Guid.NewGuid()}/refund"), HttpStatusCode.NotFound, "removed refund endpoint");
     }
 
     [Fact]
@@ -256,15 +251,14 @@ public sealed class SecurityHardeningTests
     {
         using var factory = new ForgeApiFactory();
         var provider = new ForgeClient(factory);
-        var headers = TestData.AsaasHeaders("wrong-token");
 
         for (var attempt = 1; attempt <= 120; attempt++)
         {
-            var response = await provider.PostRawAsync("/api/webhooks/payments/asaas", "{\"id\":\"evt_x\"}", headers);
+            var response = await provider.PostRawAsync("/api/webhooks/whatsapp", "{\"entry\":[]}");
             await ForgeClient.AssertStatusAsync(response, HttpStatusCode.Unauthorized, $"webhook attempt {attempt}");
         }
 
-        var throttled = await provider.PostRawAsync("/api/webhooks/payments/asaas", "{\"id\":\"evt_x\"}", headers);
+        var throttled = await provider.PostRawAsync("/api/webhooks/whatsapp", "{\"entry\":[]}");
         await ForgeClient.AssertStatusAsync(throttled, HttpStatusCode.TooManyRequests, "121st webhook request");
         Assert.NotNull(ForgeClient.HeaderValue(throttled, "Retry-After"));
         Assert.Equal("rate_limited", (await provider.JsonAsync(throttled)).GetProperty("code").GetString());
@@ -292,13 +286,13 @@ public sealed class SecurityHardeningTests
             Assert.Null(ForgeClient.HeaderValue(response, "Strict-Transport-Security"));
         }
 
-        var publicPay = await client.GetAsync("/api/public/pay/nao-existe-token-1234567890");
-        await ForgeClient.AssertStatusAsync(publicPay, HttpStatusCode.NotFound, "unavailable public pay page");
-        Assert.Equal("no-referrer", ForgeClient.HeaderValue(publicPay, "Referrer-Policy"));
-        Assert.Equal("no-store", ForgeClient.HeaderValue(publicPay, "Cache-Control"));
-        Assert.Equal("nosniff", ForgeClient.HeaderValue(publicPay, "X-Content-Type-Options"));
-        Assert.Equal("DENY", ForgeClient.HeaderValue(publicPay, "X-Frame-Options"));
-        Assert.Contains("default-src 'none'", ForgeClient.HeaderValue(publicPay, "Content-Security-Policy") ?? string.Empty);
+        var removedPublicPay = await client.GetAsync("/api/public/pay/nao-existe-token-1234567890");
+        await ForgeClient.AssertStatusAsync(removedPublicPay, HttpStatusCode.Unauthorized, "removed public pay page");
+        Assert.Equal("strict-origin-when-cross-origin", ForgeClient.HeaderValue(removedPublicPay, "Referrer-Policy"));
+        Assert.Equal("no-store", ForgeClient.HeaderValue(removedPublicPay, "Cache-Control"));
+        Assert.Equal("nosniff", ForgeClient.HeaderValue(removedPublicPay, "X-Content-Type-Options"));
+        Assert.Equal("DENY", ForgeClient.HeaderValue(removedPublicPay, "X-Frame-Options"));
+        Assert.Contains("default-src 'none'", ForgeClient.HeaderValue(removedPublicPay, "Content-Security-Policy") ?? string.Empty);
     }
 
     [Fact]
@@ -439,10 +433,6 @@ public sealed class SecurityHardeningTests
         await ForgeClient.AssertStatusAsync(invalidEnumNumber, HttpStatusCode.BadRequest, "invalid enum number");
 
         var provider = new ForgeClient(factory);
-        var bigAsaas = "{\"id\":\"evt_grande\",\"event\":\"CHECKOUT_PAID\",\"pad\":\"" + new string('x', 300_000) + "\"}";
-        var asaasTooLarge = await provider.PostRawAsync("/api/webhooks/payments/asaas", bigAsaas, TestData.AsaasHeaders());
-        await ForgeClient.AssertStatusAsync(asaasTooLarge, HttpStatusCode.RequestEntityTooLarge, "Asaas payload above bounded reader limit");
-
         var bigWhatsApp = "{\"pad\":\"" + new string('x', 600_000) + "\"}";
         var whatsAppTooLarge = await provider.PostRawAsync("/api/webhooks/whatsapp", bigWhatsApp);
         await ForgeClient.AssertStatusAsync(whatsAppTooLarge, HttpStatusCode.RequestEntityTooLarge, "WhatsApp payload above 512 KB");
@@ -536,6 +526,7 @@ public sealed class SecurityHardeningTests
 
         var (_, _, invoiceId) = await TestData.CreateStudentWithInvoiceAsync(
             admin, "Aluno Pagamento", "+5511987650122", "pagamento@forge.test", dueDay: 10, optIn: true, referenceMonth: TestData.DefaultReferenceMonth, planId: planId, modalityId: modalityId);
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { paidDate = "2026-06-10", notes = (string?)null }), HttpStatusCode.BadRequest, "payment without method");
         await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Cash", paidDate = "2026-06-10", notes = new string('p', 501) }), HttpStatusCode.BadRequest, "payment notes too long");
         await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Cash", paidDate = "2026-06-12", notes = (string?)null }), HttpStatusCode.BadRequest, "payment date too far in the future");
         await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Cash", paidDate = "1999-12-31", notes = (string?)null }), HttpStatusCode.BadRequest, "payment date too old");
@@ -649,6 +640,8 @@ public sealed class SecurityHardeningTests
         admin.IncludeCsrf = false;
         await ForgeClient.AssertStatusAsync(await admin.PostAsync("/api/plans", new { name = "Sem CSRF", monthlyPrice = 10m, isActive = true }), HttpStatusCode.Forbidden, "POST plan without CSRF");
         await ForgeClient.AssertStatusAsync(await admin.PutAsync("/api/settings/gym", new { name = "Forge Hack", defaultDueDay = 10 }), HttpStatusCode.Forbidden, "PUT settings without CSRF");
+        await ForgeClient.AssertStatusAsync(await admin.PutAsync("/api/settings/billing", new { pixKeyType = "cpf", pixKey = "12345678909", pixHolderName = "Forge Hack", pixCity = "São Paulo" }), HttpStatusCode.Forbidden, "PUT billing settings without CSRF");
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/students/{studentId}/whatsapp-charge"), HttpStatusCode.Forbidden, "whatsapp charge without CSRF");
         await ForgeClient.AssertStatusAsync(await admin.PostAsync("/api/auth/change-password", new { currentPassword = ForgeApiFactory.AdminPassword, newPassword = "NewForge@Test2026!Admin" }), HttpStatusCode.Forbidden, "change-password without CSRF");
         await ForgeClient.AssertStatusAsync(await admin.DeleteAsync($"/api/students/{studentId}"), HttpStatusCode.Forbidden, "DELETE student without CSRF");
         admin.IncludeCsrf = true;
@@ -657,6 +650,8 @@ public sealed class SecurityHardeningTests
         await ForgeClient.AssertStatusAsync(await admin.GetAsync("/api/settings/gym"), HttpStatusCode.OK, "settings readable after CSRF-blocked PUT");
         var gym = await admin.JsonAsync(await admin.GetAsync("/api/settings/gym"));
         Assert.NotEqual("Forge Hack", gym.GetProperty("name").GetString());
+        var billing = await admin.JsonAsync(await admin.GetAsync("/api/settings/billing"));
+        Assert.False(billing.GetProperty("configured").GetBoolean());
     }
 
     [Fact]

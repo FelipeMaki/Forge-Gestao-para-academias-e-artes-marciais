@@ -12,7 +12,6 @@
 //   E2E_RECEPTION_EMAIL           usuario de recepcao existente (opcional)
 //   E2E_RECEPTION_PASSWORD        senha atual da recepcao (opcional, junto com o e-mail)
 //   E2E_RECEPTION_NEW_PASSWORD    nova senha da recepcao; obrigatoria se ela exigir troca
-//   E2E_ASAAS_WEBHOOK_TOKEN       token valido do webhook Asaas (opcional; testa JSON malformado -> 400)
 //   E2E_WHATSAPP_APP_SECRET       App Secret do WhatsApp (opcional; testa JSON malformado -> 400)
 //
 // Sem E2E_RECEPTION_*, o script cria uma recepcao temporaria via API, troca a senha,
@@ -28,7 +27,6 @@ const ADMIN_NEW_PASSWORD = process.env.E2E_ADMIN_NEW_PASSWORD || '';
 const RECEPTION_EMAIL = (process.env.E2E_RECEPTION_EMAIL || '').trim();
 const RECEPTION_PASSWORD = process.env.E2E_RECEPTION_PASSWORD || '';
 const RECEPTION_NEW_PASSWORD = process.env.E2E_RECEPTION_NEW_PASSWORD || '';
-const ASAAS_WEBHOOK_TOKEN = process.env.E2E_ASAAS_WEBHOOK_TOKEN || '';
 const WHATSAPP_APP_SECRET = process.env.E2E_WHATSAPP_APP_SECRET || '';
 
 const API_CSP =
@@ -195,9 +193,9 @@ async function main() {
       ? `Recepcao: ${RECEPTION_EMAIL} (usuario existente)`
       : 'Recepcao: usuario temporario sera criado e desativado ao final',
   );
-  if (!ASAAS_WEBHOOK_TOKEN || !WHATSAPP_APP_SECRET) {
+  if (!WHATSAPP_APP_SECRET) {
     console.log(
-      'Aviso: E2E_ASAAS_WEBHOOK_TOKEN/E2E_WHATSAPP_APP_SECRET nao definidos; JSON malformado de webhook sera verificado apenas como rejeicao de autenticacao (401).',
+      'Aviso: E2E_WHATSAPP_APP_SECRET nao definido; JSON malformado do webhook WhatsApp sera verificado apenas como rejeicao de autenticacao (401).',
     );
   }
 
@@ -538,34 +536,6 @@ async function main() {
     await step('Webhooks invalidos, malformados e grandes sao rejeitados', async () => {
       const provider = new SmokeClient('webhook-provider');
 
-      const invalidAsaas = await provider.send('POST', '/api/webhooks/payments/asaas', {
-        body: { id: `evt_smoke_${stamp}`, event: 'CHECKOUT_PAID' },
-        headers: { 'asaas-access-token': 'token-invalido-smoke' },
-      });
-      await expectJson(invalidAsaas, 401, 'webhook Asaas com token invalido');
-
-      if (ASAAS_WEBHOOK_TOKEN) {
-        const malformedAsaas = await provider.send('POST', '/api/webhooks/payments/asaas', {
-          rawBody: '{not-json',
-          headers: { 'asaas-access-token': ASAAS_WEBHOOK_TOKEN },
-        });
-        const result = await expectJson(malformedAsaas, 400, 'webhook Asaas com JSON malformado');
-        assert.ok(result.json.message, 'erro de JSON malformado do Asaas sem mensagem');
-      } else {
-        const malformedWithoutToken = await provider.send('POST', '/api/webhooks/payments/asaas', {
-          rawBody: '{not-json',
-          headers: { 'asaas-access-token': 'token-invalido-smoke' },
-        });
-        await expectJson(malformedWithoutToken, 401, 'webhook Asaas malformado sem token valido');
-      }
-
-      const oversizedAsaas = await provider.send('POST', '/api/webhooks/payments/asaas', {
-        rawBody: `{"id":"evt_grande_${stamp}","event":"CHECKOUT_PAID","pad":"${'x'.repeat(300_000)}"}`,
-        headers: { 'asaas-access-token': 'token-invalido-smoke' },
-      });
-      const oversizedAsaasResult = await expectJson(oversizedAsaas, 413, 'webhook Asaas acima de 256 KB');
-      assert.ok(oversizedAsaasResult.json.message, '413 do Asaas sem mensagem');
-
       const badVerify = await provider.send(
         'GET',
         '/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=token-errado-smoke&hub.challenge=12345',
@@ -598,29 +568,48 @@ async function main() {
       });
       const oversizedWhatsAppResult = await expectJson(oversizedWhatsApp, 413, 'webhook WhatsApp acima de 512 KB');
       assert.ok(oversizedWhatsAppResult.json.message, '413 do WhatsApp sem mensagem');
-      const malformedChecks = [
-        ASAAS_WEBHOOK_TOKEN ? 'Asaas malformado 400' : 'Asaas malformado sem token 401',
-        WHATSAPP_APP_SECRET ? 'WhatsApp malformado 400' : 'WhatsApp assinatura invalida 401',
-      ];
-      return `autenticacao 401, verificacao 403, payloads grandes 413; ${malformedChecks.join(', ')}`;
+      return `autenticacao 401, verificacao 403, payloads grandes 413; ${
+        WHATSAPP_APP_SECRET ? 'WhatsApp malformado 400' : 'WhatsApp assinatura invalida 401'
+      }`;
     });
 
-    await step('Link publico de pagamento invalido retorna 404 sem vazar Referer', async () => {
-      const publicClient = new SmokeClient('public-pay');
-      const response = await publicClient.send('GET', '/api/public/pay/smoke-token-inexistente-1234567890');
-      const { text } = await expectStatus(response, 404, 'GET /api/public/pay/{token invalido}');
-      assert.match(response.headers.get('content-type') || '', /text\/html/i, 'link publico deve responder HTML');
-      assert.match(text, /Pagamento|link de pagamento/i, 'pagina de link indisponivel sem texto esperado');
-      assertSingleHeader(response, 'referrer-policy', 'no-referrer', 'GET /api/public/pay');
-      assertSingleHeader(response, 'x-content-type-options', 'nosniff', 'GET /api/public/pay');
-      assertSingleHeader(response, 'x-frame-options', 'DENY', 'GET /api/public/pay');
-      assertSingleHeader(response, 'permissions-policy', PERMISSIONS_POLICY, 'GET /api/public/pay');
-      assertSingleHeader(response, 'cross-origin-opener-policy', 'same-origin', 'GET /api/public/pay');
-      assertSingleHeader(response, 'strict-transport-security', HSTS, 'GET /api/public/pay');
-      assertSingleHeader(response, 'cache-control', 'no-store', 'GET /api/public/pay');
-      assertSingleHeader(response, 'pragma', 'no-cache', 'GET /api/public/pay');
-      assertSingleHeader(response, 'content-security-policy', API_CSP, 'GET /api/public/pay');
-      return '404 com Referrer-Policy no-referrer e cabecalhos unicos';
+    await step('Gateway de pagamento removido e configuracao de cobranca Pix disponivel', async () => {
+      const anon = new SmokeClient('removed-gateway');
+      for (const path of ['/api/public/pay/smoke-token-inexistente-1234567890', '/api/webhooks/payments/asaas']) {
+        const response = await anon.send('GET', path);
+        await expectStatus(response, 401, `GET ${path} anonimo`);
+      }
+
+      const fakeId = crypto.randomUUID();
+      const removedChecks = [
+        ['GET', '/api/public/pay/smoke-token-inexistente-1234567890'],
+        ['GET', '/api/settings/payments'],
+        ['POST', `/api/invoices/${fakeId}/checkout`],
+        ['POST', `/api/invoices/${fakeId}/sync`],
+        ['POST', `/api/payments/${fakeId}/refund`],
+      ];
+      for (const [method, path] of removedChecks) {
+        const response = await admin.send(method, path);
+        await expectJson(response, 404, `${method} ${path} removido`);
+      }
+
+      const billingResponse = await admin.send('GET', '/api/settings/billing');
+      const { json: billing } = await expectJson(billingResponse, 200, 'GET /api/settings/billing');
+      assert.equal(typeof billing.configured, 'boolean', 'billing.configured deve ser booleano');
+      for (const key of ['pixKeyType', 'pixKey', 'pixHolderName', 'pixCity', 'preview']) {
+        assert.ok(Object.hasOwn(billing, key), `GET /api/settings/billing sem campo ${key}`);
+      }
+      if (billing.configured) {
+        assert.match(billing.preview?.qrCodeDataUrl || '', /^data:image\/png;base64,/, 'preview deve ser PNG data URL');
+        assert.match(billing.preview?.payload || '', /^000201/, 'preview deve ser payload BR Code');
+      }
+
+      const whatsappResponse = await admin.send('GET', '/api/settings/whatsapp');
+      const { json: whatsappSettings } = await expectJson(whatsappResponse, 200, 'GET /api/settings/whatsapp');
+      assert.equal(typeof whatsappSettings.integrationConfigured, 'boolean', 'integrationConfigured');
+      assert.equal(typeof whatsappSettings.pixConfigured, 'boolean', 'pixConfigured');
+      assert.equal(Object.hasOwn(whatsappSettings, 'paymentsConfigured'), false, 'paymentsConfigured nao deve existir');
+      return 'rotas removidas retornam 401/404 e /api/settings/billing expoe chave Pix e preview';
     });
 
     await step('Logout do administrador encerra a sessao', async () => {

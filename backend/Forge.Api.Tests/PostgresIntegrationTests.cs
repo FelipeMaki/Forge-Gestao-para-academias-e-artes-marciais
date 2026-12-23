@@ -68,6 +68,7 @@ public sealed class PostgresIntegrationTests
         Assert.Empty(await context.Database.GetPendingMigrationsAsync());
         var applied = (await context.Database.GetAppliedMigrationsAsync()).ToList();
         Assert.Contains(applied, id => id.EndsWith("_InitialCreate", StringComparison.Ordinal));
+        Assert.Contains(applied, id => id.EndsWith("_RemoveAsaasAddPix", StringComparison.Ordinal));
         Assert.False(HasPendingModelChanges(context));
 
         var tables = await context.Database.SqlQueryRaw<string>("""
@@ -111,11 +112,30 @@ public sealed class PostgresIntegrationTests
         string[] expectedJsonbColumns =
         [
             "AuditLogs.Details",
-            "Payments.RawData",
             "ProcessedWebhookEvents.Payload",
             "WhatsAppMessages.Payload",
         ];
         Assert.Equal(expectedJsonbColumns.OrderBy(x => x), jsonbColumns.OrderBy(x => x));
+
+        var gymColumns = await context.Database.SqlQueryRaw<string>("""
+            SELECT column_name AS "Value"
+            FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'GymSettings'
+            """).ToListAsync();
+        foreach (var expected in new[] { "PixKeyType", "PixKey", "PixHolderName", "PixCity" })
+        {
+            Assert.Contains(expected, gymColumns);
+        }
+
+        var paymentColumns = await context.Database.SqlQueryRaw<string>("""
+            SELECT column_name AS "Value"
+            FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'Payments'
+            """).ToListAsync();
+        foreach (var removed in new[] { "CheckoutUrl", "ExpiresAt", "Provider", "ProviderCheckoutId", "ProviderPaymentId", "PublicToken", "RawData", "Source" })
+        {
+            Assert.DoesNotContain(removed, paymentColumns);
+        }
 
         var numericColumns = await context.Database.SqlQueryRaw<string>("""
             SELECT table_name || '.' || column_name || ':' || numeric_precision || ':' || numeric_scale AS "Value"
@@ -139,7 +159,6 @@ public sealed class PostgresIntegrationTests
         [
             "IX_Modalities_Name",
             "IX_Invoices_StudentId_ReferenceMonth",
-            "IX_Payments_PublicToken",
             "IX_Subscriptions_StudentId",
             "IX_ProcessedWebhookEvents_Provider_EventId",
             "IX_WhatsAppMessages_DedupeKey",
@@ -181,9 +200,9 @@ public sealed class PostgresIntegrationTests
             context.AuditLogs.Add(log);
             context.ProcessedWebhookEvents.Add(new ProcessedWebhookEvent
             {
-                Provider = "Asaas",
+                Provider = "WhatsApp",
                 EventId = eventId,
-                EventType = "PAYMENT_CREATED",
+                EventType = "messages",
                 Payload = """{"b":2,"a":1,"nested":{"flag":true},"name":"Mensalidade"}""",
             });
             await context.SaveChangesAsync();
@@ -276,24 +295,12 @@ public sealed class PostgresIntegrationTests
                     InvoiceId = invoiceId,
                     Amount = 120m,
                     Method = PaymentMethod.Pix,
-                    Source = PaymentSource.Online,
-                    PublicToken = "tok_publico_unico_0001",
                 },
                 new Payment
                 {
                     InvoiceId = invoiceId,
                     Amount = 120m,
                     Method = PaymentMethod.Pix,
-                    Source = PaymentSource.Online,
-                    PublicToken = null,
-                },
-                new Payment
-                {
-                    InvoiceId = invoiceId,
-                    Amount = 120m,
-                    Method = PaymentMethod.Pix,
-                    Source = PaymentSource.Online,
-                    PublicToken = null,
                 });
             await context.SaveChangesAsync();
         }
@@ -325,21 +332,29 @@ public sealed class PostgresIntegrationTests
                 "IX_Invoices_StudentId_ReferenceMonth");
         }
 
-        // Filtered unique index on Payments.PublicToken blocks duplicates but allowed the two NULL rows above.
+        // Filtered unique index on WhatsAppMessages.DedupeKey blocks duplicates but allows multiple NULL rows.
         await using (var context = db.CreateContext())
         {
-            context.Payments.Add(new Payment
+            context.WhatsAppMessages.AddRange(
+                new WhatsAppMessage { StudentId = studentId, Phone = "+5511988880001", TemplateName = "mensalidade_vencida", DedupeKey = "dedupe_unico_1" },
+                new WhatsAppMessage { StudentId = studentId, Phone = "+5511988880001", TemplateName = "mensalidade_vencida", DedupeKey = null },
+                new WhatsAppMessage { StudentId = studentId, Phone = "+5511988880001", TemplateName = "mensalidade_vencida", DedupeKey = null });
+            await context.SaveChangesAsync();
+        }
+
+        await using (var context = db.CreateContext())
+        {
+            context.WhatsAppMessages.Add(new WhatsAppMessage
             {
-                InvoiceId = invoiceId,
-                Amount = 120m,
-                Method = PaymentMethod.Pix,
-                Source = PaymentSource.Online,
-                PublicToken = "tok_publico_unico_0001",
+                StudentId = studentId,
+                Phone = "+5511988880001",
+                TemplateName = "mensalidade_vencida",
+                DedupeKey = "dedupe_unico_1",
             });
             await AssertDbErrorAsync(
                 async () => await context.SaveChangesAsync(),
                 PostgresErrorCodes.UniqueViolation,
-                "IX_Payments_PublicToken");
+                "IX_WhatsAppMessages_DedupeKey");
         }
 
         // Unique index on ProcessedWebhookEvents(Provider, EventId) is scoped per provider.
@@ -347,9 +362,9 @@ public sealed class PostgresIntegrationTests
         {
             context.ProcessedWebhookEvents.Add(new ProcessedWebhookEvent
             {
-                Provider = "Asaas",
+                Provider = "WhatsApp",
                 EventId = "evt_dup_1",
-                EventType = "PAYMENT_CREATED",
+                EventType = "messages",
             });
             await context.SaveChangesAsync();
         }
@@ -358,9 +373,9 @@ public sealed class PostgresIntegrationTests
         {
             context.ProcessedWebhookEvents.Add(new ProcessedWebhookEvent
             {
-                Provider = "Asaas",
+                Provider = "WhatsApp",
                 EventId = "evt_dup_1",
-                EventType = "PAYMENT_CREATED",
+                EventType = "messages",
             });
             await AssertDbErrorAsync(
                 async () => await context.SaveChangesAsync(),
@@ -372,9 +387,9 @@ public sealed class PostgresIntegrationTests
         {
             context.ProcessedWebhookEvents.Add(new ProcessedWebhookEvent
             {
-                Provider = "WhatsApp",
+                Provider = "Legacy",
                 EventId = "evt_dup_1",
-                EventType = "messages",
+                EventType = "other",
             });
             await context.SaveChangesAsync();
         }
@@ -484,7 +499,6 @@ public sealed class PostgresIntegrationTests
                 InvoiceId = invoiceId,
                 Amount = 150m,
                 Method = PaymentMethod.Cash,
-                Source = PaymentSource.Manual,
                 Status = PaymentStatus.Confirmed,
             };
             context.Payments.Add(payment);
@@ -522,7 +536,6 @@ public sealed class PostgresIntegrationTests
                 InvoiceId = Guid.NewGuid(),
                 Amount = 50m,
                 Method = PaymentMethod.Cash,
-                Source = PaymentSource.Manual,
             });
             await AssertDbErrorAsync(
                 async () => await context.SaveChangesAsync(),
@@ -591,7 +604,6 @@ public sealed class PostgresIntegrationTests
                 InvoiceId = invoiceId,
                 Amount = 179.90m,
                 Method = PaymentMethod.Cash,
-                Source = PaymentSource.Manual,
                 Status = PaymentStatus.Confirmed,
             };
             context.Payments.Add(payment);
@@ -651,7 +663,7 @@ public sealed class PostgresIntegrationTests
     }
 
     [PostgresFact]
-    public async Task Concurrent_asaas_webhook_duplicates_are_processed_once_on_postgres()
+    public async Task Concurrent_whatsapp_webhook_duplicates_are_processed_once_on_postgres()
     {
         await using var db = await PostgresTestDatabase.CreateAsync();
         await using var factory = new ForgeApiFactory(new Dictionary<string, string?>
@@ -671,14 +683,32 @@ public sealed class PostgresIntegrationTests
             Assert.True(await factoryDb.Users.AnyAsync(u => u.Email == ForgeApiFactory.AdminEmail));
         }
 
-        var client = new ForgeClient(factory);
-        var eventId = $"evt_concurrent_{Guid.NewGuid():N}";
-        var rawBody = $$"""{"id":"{{eventId}}","event":"PAYMENT_CREATED"}""";
-        var headers = TestData.AsaasHeaders();
+        Guid messageId;
+        await using (var context = db.CreateContext())
+        {
+            var student = new Student { FullName = "Aluno Webhook", Phone = "+5511955550001" };
+            context.Students.Add(student);
+            var message = new WhatsAppMessage
+            {
+                StudentId = student.Id,
+                Phone = student.Phone,
+                TemplateName = "mensalidade_vencida",
+                Status = WhatsAppMessageStatus.Sent,
+                SentAt = DateTimeOffset.UtcNow,
+                ProviderMessageId = "wamid.concurrent",
+            };
+            context.WhatsAppMessages.Add(message);
+            await context.SaveChangesAsync();
+            messageId = message.Id;
+        }
 
-        // Fire the same event concurrently: every request must succeed and only one row may be stored.
+        var client = new ForgeClient(factory);
+        var rawBody = TestData.MetaStatusPayload("wamid.concurrent", "delivered", 1781092800);
+        var headers = TestData.MetaSignatureHeaders(TestData.SignMetaPayload(rawBody));
+
+        // Fire the same signed event concurrently: every request must succeed and only one row may be stored.
         var responses = await Task.WhenAll(
-            Enumerable.Range(0, 8).Select(_ => client.PostRawAsync("/api/webhooks/payments/asaas", rawBody, headers)));
+            Enumerable.Range(0, 8).Select(_ => client.PostRawAsync("/api/webhooks/whatsapp", rawBody, headers)));
 
         foreach (var response in responses)
         {
@@ -697,31 +727,37 @@ public sealed class PostgresIntegrationTests
         await using (var context = db.CreateContext())
         {
             var stored = await context.ProcessedWebhookEvents.AsNoTracking()
-                .Where(e => e.Provider == "Asaas" && e.EventId == eventId)
+                .Where(e => e.Provider == "WhatsApp")
                 .ToListAsync();
             var single = Assert.Single(stored);
-            Assert.Equal("PAYMENT_CREATED", single.EventType);
-            Assert.Equal(1, await context.ProcessedWebhookEvents.CountAsync(e => e.EventId == eventId));
+            Assert.Equal("messages", single.EventType);
+            Assert.Contains("wamid.concurrent", single.Payload);
+            Assert.Contains("delivered", single.Payload);
+
+            var message = await context.WhatsAppMessages.AsNoTracking().SingleAsync(m => m.Id == messageId);
+            Assert.Equal(WhatsAppMessageStatus.Delivered, message.Status);
+            Assert.NotNull(message.DeliveredAt);
         }
 
         // A later sequential replay also responds 200 without adding another row.
-        using (var replay = await client.PostRawAsync("/api/webhooks/payments/asaas", rawBody, headers))
+        using (var replay = await client.PostRawAsync("/api/webhooks/whatsapp", rawBody, headers))
         {
             Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
         }
 
-        // A different event id is processed independently.
-        var secondEventId = $"evt_concurrent_{Guid.NewGuid():N}";
-        var secondBody = $$"""{"id":"{{secondEventId}}","event":"PAYMENT_RECEIVED"}""";
-        using (var second = await client.PostRawAsync("/api/webhooks/payments/asaas", secondBody, headers))
+        // A different payload (read status) is processed independently.
+        var secondBody = TestData.MetaStatusPayload("wamid.concurrent", "read", 1781092860);
+        using (var second = await client.PostRawAsync("/api/webhooks/whatsapp", secondBody, TestData.MetaSignatureHeaders(TestData.SignMetaPayload(secondBody))))
         {
             Assert.Equal(HttpStatusCode.OK, second.StatusCode);
         }
 
         await using (var context = db.CreateContext())
         {
-            Assert.Equal(1, await context.ProcessedWebhookEvents.CountAsync(e => e.EventId == eventId));
-            Assert.Equal(1, await context.ProcessedWebhookEvents.CountAsync(e => e.EventId == secondEventId));
+            Assert.Equal(2, await context.ProcessedWebhookEvents.CountAsync(e => e.Provider == "WhatsApp"));
+            var message = await context.WhatsAppMessages.AsNoTracking().SingleAsync(m => m.Id == messageId);
+            Assert.Equal(WhatsAppMessageStatus.Read, message.Status);
+            Assert.NotNull(message.ReadAt);
         }
     }
 }

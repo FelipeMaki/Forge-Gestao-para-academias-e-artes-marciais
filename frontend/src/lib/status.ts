@@ -30,7 +30,7 @@ export function studentStatusLabel(status: StudentStatus): string {
 export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
   Pending: 'Aguardando',
   Confirmed: 'Confirmado',
-  Refunded: 'Estornado',
+  Refunded: 'Desfeito',
   Failed: 'Falhou',
   Cancelled: 'Cancelado',
 };
@@ -75,10 +75,12 @@ export function reminderStatusTone(status: WhatsAppMessageStatus | null | undefi
   }
 }
 
-/** Manual payment methods accepted at the front desk. Online (Pix/cartão) goes through checkout. */
+/** Payment methods accepted when the front desk registers a payment for an invoice. */
 export const MANUAL_PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
   { value: 'Cash', label: 'Dinheiro' },
-  { value: 'BankTransfer', label: 'Transferência bancária' },
-  { value: 'CardInPerson', label: 'Cartão presencial' },
+  { value: 'Pix', label: 'Pix' },
+  { value: 'CreditCard', label: 'Cartão de crédito' },
+  { value: 'DebitCard', label: 'Cartão de débito' },
+  { value: 'BankTransfer', label: 'Transferência' },
   { value: 'Other', label: 'Outro' },
 ];

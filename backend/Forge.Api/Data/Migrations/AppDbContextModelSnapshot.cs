@@ -281,6 +281,22 @@ namespace Forge.Api.Data.Migrations
                     b.Property<string>("Phone")
                         .HasColumnType("text");
 
+                    b.Property<string>("PixCity")
+                        .HasMaxLength(15)
+                        .HasColumnType("character varying(15)");
+
+                    b.Property<string>("PixHolderName")
+                        .HasMaxLength(25)
+                        .HasColumnType("character varying(25)");
+
+                    b.Property<string>("PixKey")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("PixKeyType")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<string>("State")
                         .HasColumnType("text");
 
@@ -425,17 +441,11 @@ namespace Forge.Api.Data.Migrations
                         .HasPrecision(10, 2)
                         .HasColumnType("numeric(10,2)");
 
-                    b.Property<string>("CheckoutUrl")
-                        .HasColumnType("text");
-
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("CreatedByUserId")
                         .HasColumnType("uuid");
-
-                    b.Property<DateTimeOffset?>("ExpiresAt")
-                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("InvoiceId")
                         .HasColumnType("uuid");
@@ -449,36 +459,12 @@ namespace Forge.Api.Data.Migrations
                     b.Property<DateTimeOffset?>("PaidAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("Provider")
-                        .HasColumnType("text");
-
-                    b.Property<string>("ProviderCheckoutId")
-                        .HasColumnType("text");
-
-                    b.Property<string>("ProviderPaymentId")
-                        .HasColumnType("text");
-
-                    b.Property<string>("PublicToken")
-                        .HasColumnType("text");
-
-                    b.Property<string>("RawData")
-                        .HasColumnType("jsonb");
-
-                    b.Property<int>("Source")
-                        .HasColumnType("integer");
-
                     b.Property<int>("Status")
                         .HasColumnType("integer");
 
                     b.HasKey("Id");
 
                     b.HasIndex("InvoiceId");
-
-                    b.HasIndex("ProviderCheckoutId");
-
-                    b.HasIndex("PublicToken")
-                        .IsUnique()
-                        .HasFilter("\"PublicToken\" IS NOT NULL");
 
                     b.ToTable("Payments");
                 });

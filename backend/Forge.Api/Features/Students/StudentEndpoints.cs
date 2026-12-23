@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Forge.Api.Data;
 using Forge.Api.Domain;
 using Forge.Api.Infrastructure;
@@ -332,6 +333,60 @@ public static class StudentEndpoints
             await db.SaveChangesAsync();
             return Results.NoContent();
         });
+
+        group.MapPost("/{id:guid}/whatsapp-charge", async (
+            Guid id,
+            ClaimsPrincipal principal,
+            AppDbContext db,
+            WhatsAppService whatsApp) =>
+        {
+            var student = await db.Students.FirstOrDefaultAsync(s => s.Id == id);
+            if (student is null)
+            {
+                return ApiResults.NotFound("Aluno não encontrado.");
+            }
+
+            var invoice = await db.Invoices
+                .Where(i => i.StudentId == id && i.Status == InvoiceStatus.Pending)
+                .OrderBy(i => i.DueDate)
+                .ThenBy(i => i.CreatedAt)
+                .FirstOrDefaultAsync();
+            if (invoice is null)
+            {
+                return ApiResults.BadRequest("Este aluno não possui mensalidades pendentes.");
+            }
+
+            try
+            {
+                var message = await whatsApp.QueueManualReminderAsync(invoice, student, principal.GetUserId());
+                message = await whatsApp.SendQueuedMessageAsync(message.Id);
+                var text = message.Status switch
+                {
+                    WhatsAppMessageStatus.Sent or WhatsAppMessageStatus.Delivered or WhatsAppMessageStatus.Read =>
+                        "Cobrança enviada pelo WhatsApp.",
+                    WhatsAppMessageStatus.Failed =>
+                        "Não foi possível enviar a cobrança pelo WhatsApp: " + (message.ErrorMessage ?? "falha na integração."),
+                    _ => "A cobrança não pôde ser enviada agora e ficou na fila para nova tentativa.",
+                };
+                return Results.Ok(new
+                {
+                    message = text,
+                    messageId = message.Id,
+                    status = message.Status,
+                    errorMessage = message.ErrorMessage,
+                    invoiceId = invoice.Id,
+                    referenceMonth = invoice.ReferenceMonth,
+                    dueDate = invoice.DueDate,
+                    amount = invoice.Amount,
+                    sentAt = message.SentAt,
+                    createdAt = message.CreatedAt,
+                });
+            }
+            catch (BillingException ex)
+            {
+                return ApiResults.BadRequest(ex.Message);
+            }
+        }).RequireAuthorization("AdminOrReception");
 
         return app;
     }

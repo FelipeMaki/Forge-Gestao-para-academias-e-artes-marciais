@@ -1,247 +1,295 @@
-import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Check, Copy, CreditCard, ShieldCheck, Webhook, X } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, Check, Copy, QrCode, Save, Trash2 } from 'lucide-react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '../../lib/api';
 import { copyToClipboard } from '../../lib/clipboard';
-import { cn } from '../../lib/format';
-import type { PaymentSettings } from '../../lib/types';
-import { Badge, Card, CardHeader, ErrorState, Spinner } from '../ui';
+import type { BillingSettings, PixKeyType } from '../../lib/types';
+import { Badge, Button, Card, CardHeader, ConfirmDialog, ErrorState, Field, Input, Select, Spinner } from '../ui';
 
-function formatExpiry(minutes: number): string {
-  if (minutes >= 60 && minutes % 60 === 0) {
-    const hours = minutes / 60;
-    return `${hours} ${hours === 1 ? 'hora' : 'horas'} (${minutes} minutos)`;
-  }
-  return `${minutes} ${minutes === 1 ? 'minuto' : 'minutos'}`;
-}
+const KEY_TYPE_OPTIONS: { value: PixKeyType; label: string; placeholder: string; hint: string }[] = [
+  { value: 'cpf', label: 'CPF', placeholder: '000.000.000-00', hint: 'Informe o CPF do recebedor.' },
+  { value: 'cnpj', label: 'CNPJ', placeholder: '00.000.000/0000-00', hint: 'Informe o CNPJ do recebedor.' },
+  { value: 'email', label: 'E-mail', placeholder: 'financeiro@academia.com', hint: 'Informe o e-mail cadastrado como chave Pix.' },
+  { value: 'phone', label: 'Telefone', placeholder: '(11) 99999-0000', hint: 'Informe o celular com DDD.' },
+  { value: 'random', label: 'Chave aleatória', placeholder: 'chave-evp-00000000-0000-0000-0000-000000000000', hint: 'Informe a chave aleatória (EVP) do recebedor.' },
+];
 
-function StatusRow({ ok, label, detail, okText = 'OK' }: { ok: boolean; label: string; detail: string; okText?: string }) {
-  return (
-    <li className="flex items-start gap-3 px-5 py-3.5">
-      <span
-        className={cn(
-          'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full',
-          ok ? 'bg-success-100 text-success-700' : 'bg-cream-200 text-ink-400',
-        )}
-      >
-        {ok ? <Check className="h-3.5 w-3.5" strokeWidth={3} /> : <X className="h-3.5 w-3.5" strokeWidth={3} />}
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="text-[13px] font-semibold text-ink-800">{label}</p>
-        <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400">{detail}</p>
-      </div>
-      <Badge tone={ok ? 'success' : 'warn'}>{ok ? okText : 'Pendente'}</Badge>
-    </li>
-  );
-}
-
-function EnvVar({ name, example, description }: { name: string; example: string; description: string }) {
-  return (
-    <li className="rounded-xl border border-cream-200 bg-cream-50/70 px-3.5 py-3">
-      <code className="font-mono text-[12px] font-semibold text-flame-700">{name}</code>
-      <p className="mt-1 text-xs leading-relaxed text-ink-500">{description}</p>
-      <p className="mt-1.5 break-all font-mono text-[11px] text-ink-400">{example}</p>
-    </li>
-  );
+interface BillingPayload {
+  pixKeyType: string | null;
+  pixKey: string | null;
+  pixHolderName: string | null;
+  pixCity: string | null;
 }
 
 export function PaymentsSection() {
+  const queryClient = useQueryClient();
   const query = useQuery({
-    queryKey: ['settings-payments'],
-    queryFn: () => api<PaymentSettings>('/api/settings/payments'),
+    queryKey: ['settings-billing'],
+    queryFn: () => api<BillingSettings>('/api/settings/billing'),
   });
 
-  const copyWebhook = async () => {
-    if (!query.data) return;
-    const ok = await copyToClipboard(query.data.webhookUrl);
-    if (ok) toast.success('URL do webhook copiada para a área de transferência.');
-    else toast.error('Não foi possível copiar. Selecione o texto e copie manualmente.');
+  const [loaded, setLoaded] = useState(false);
+  const [keyType, setKeyType] = useState<PixKeyType>('cpf');
+  const [pixKey, setPixKey] = useState('');
+  const [holderName, setHolderName] = useState('');
+  const [city, setCity] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [clearOpen, setClearOpen] = useState(false);
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ['settings-billing'] });
+    void queryClient.invalidateQueries({ queryKey: ['settings-whatsapp'] });
+    void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+  };
+
+  const saveMutation = useMutation({
+    mutationFn: (payload: BillingPayload) => api<BillingSettings>('/api/settings/billing', { method: 'PUT', body: payload }),
+    onSuccess: (updated) => {
+      toast.success(updated.configured ? 'Dados de cobrança via Pix salvos.' : 'Configuração de cobrança via Pix removida.');
+      setLoaded(false);
+      setFormError(null);
+      setClearOpen(false);
+      invalidate();
+    },
+    onError: (error: Error) => setFormError(error.message),
+  });
+
+  const data = query.data;
+  if (data && !loaded) {
+    setLoaded(true);
+    setKeyType(data.pixKeyType ?? 'cpf');
+    setPixKey(data.pixKey ?? '');
+    setHolderName(data.pixHolderName ?? '');
+    setCity(data.pixCity ?? '');
+  }
+
+  const selectedType = KEY_TYPE_OPTIONS.find((option) => option.value === keyType) ?? KEY_TYPE_OPTIONS[0];
+
+  const submit = () => {
+    setFormError(null);
+    if (!pixKey.trim()) {
+      setFormError('Informe a chave Pix da academia.');
+      return;
+    }
+    if (holderName.trim().length < 2 || holderName.trim().length > 60) {
+      setFormError('Informe o nome do recebedor com até 60 caracteres.');
+      return;
+    }
+    if (city.trim().length < 2 || city.trim().length > 40) {
+      setFormError('Informe a cidade do recebedor com até 40 caracteres.');
+      return;
+    }
+    saveMutation.mutate({
+      pixKeyType: keyType,
+      pixKey: pixKey.trim(),
+      pixHolderName: holderName.trim(),
+      pixCity: city.trim(),
+    });
+  };
+
+  const clearConfig = () => {
+    setFormError(null);
+    saveMutation.mutate({ pixKeyType: null, pixKey: null, pixHolderName: null, pixCity: null });
+  };
+
+  const copyPayload = async () => {
+    if (!data?.preview?.payload) return;
+    const ok = await copyToClipboard(data.preview.payload);
+    if (ok) toast.success('Pix copia e cola copiado para a área de transferência.');
+    else toast.error('Não foi possível copiar. Selecione o código e copie manualmente.');
   };
 
   if (query.isLoading) {
     return (
       <Card className="flex items-center justify-center gap-2 py-16 text-sm text-ink-400">
-        <Spinner /> Carregando configurações de pagamentos…
+        <Spinner /> Carregando configurações de cobrança…
       </Card>
     );
   }
   if (query.isError) {
     return <ErrorState message={(query.error as Error).message} onRetry={() => void query.refetch()} />;
   }
-
-  const data = query.data;
   if (!data) return null;
-
-  const isProduction = data.environment === 'production';
-  const usesLocalhost = /localhost|127\.0\.0\.1/i.test(data.webhookUrl);
 
   return (
     <div className="grid gap-6 xl:grid-cols-[1.5fr_1fr]">
-      <div className="space-y-6">
-        <Card>
-          <CardHeader
-            title="Pagamentos online — Asaas"
-            description="Checkout hospedado com Pix e cartão de crédito. Os segredos ficam somente nas variáveis de ambiente da API e nunca são exibidos aqui."
-            icon={CreditCard}
-            action={
-              <Badge tone={isProduction ? 'success' : 'warn'} dot>
-                {isProduction ? 'Produção' : 'Sandbox'}
-              </Badge>
-            }
-          />
+      <Card>
+        <CardHeader
+          title="Cobrança via Pix"
+          description="Cadastre a chave Pix da academia para gerar o Pix copia e cola e o QR Code localmente. Nenhum banco ou gateway é integrado."
+          icon={QrCode}
+          action={
+            <Badge tone={data.configured ? 'success' : 'warn'} dot>
+              {data.configured ? 'Configurado' : 'Pendente'}
+            </Badge>
+          }
+        />
 
-          {!data.configured ? (
-            <div className="mx-5 mt-5 flex items-start gap-2.5 rounded-xl border border-warn-600/25 bg-warn-50 px-3.5 py-3 text-xs leading-relaxed text-warn-700">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <div>
-                <p className="font-semibold">Pagamentos online ainda não configurados</p>
-                <p className="mt-0.5">
-                  Preencha <code className="font-mono">ASAAS_API_KEY</code> e <code className="font-mono">ASAAS_BASE_URL</code> no
-                  arquivo <code className="font-mono">.env</code> da API e reinicie os containers. Enquanto isso, os pagamentos
-                  presenciais continuam funcionando normalmente.
-                </p>
-              </div>
+        {!data.configured ? (
+          <div className="mx-5 mt-5 flex items-start gap-2.5 rounded-xl border border-warn-600/25 bg-warn-50 px-3.5 py-3 text-xs leading-relaxed text-warn-700">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <p className="font-semibold">Chave Pix ainda não configurada</p>
+              <p className="mt-0.5">
+                Sem a chave Pix, as mensalidades não exibem o QR Code para pagamento e as cobranças pelo WhatsApp não são
+                enfileiradas.
+              </p>
+            </div>
+          </div>
+        ) : null}
+
+        <form
+          className="space-y-5 p-5 sm:p-6"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+        >
+          {formError ? (
+            <div role="alert" className="rounded-xl border border-danger-500/25 bg-danger-50 px-3.5 py-2.5 text-[13px] font-medium leading-relaxed text-danger-700">
+              {formError}
             </div>
           ) : null}
 
-          <ul className="mt-3 divide-y divide-cream-200">
-            <li className="flex items-center gap-3 px-5 py-3.5">
-              <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-flame-100 text-flame-700">
-                <CreditCard className="h-3.5 w-3.5" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="text-[13px] font-semibold text-ink-800">Provedor de pagamentos</p>
-                <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400">
-                  Adapter de checkout hospedado com Pix e cartão de crédito.
-                </p>
-              </div>
-              <Badge tone="neutral">{data.provider}</Badge>
-            </li>
-            <StatusRow
-              ok={data.configured}
-              label="Credenciais da API configuradas"
-              detail={
-                data.configured
-                  ? `Chave de API e URL base presentes no ambiente (${data.environment === 'production' ? 'produção' : 'sandbox'}).`
-                  : 'Defina ASAAS_API_KEY e ASAAS_BASE_URL no .env da API.'
-              }
-              okText="Configurado"
-            />
-            <StatusRow
-              ok={data.webhookTokenConfigured}
-              label="Token do webhook (ASAAS_WEBHOOK_TOKEN)"
-              detail="A API só aceita webhooks cujo cabeçalho asaas-access-token corresponda a este valor."
-              okText="Configurado"
-            />
-            <li className="flex items-center gap-3 px-5 py-3.5">
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-cream-200 text-ink-500">
-                <ShieldCheck className="h-3.5 w-3.5" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="text-[13px] font-semibold text-ink-800">Validade do link de pagamento</p>
-                <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-400">
-                  Definida por PAYMENT_CHECKOUT_EXPIRY_MINUTES. Após expirar, gere um novo link nos detalhes da mensalidade.
-                </p>
-              </div>
-              <Badge tone="neutral">{formatExpiry(data.checkoutExpiryMinutes)}</Badge>
-            </li>
-          </ul>
+          <div className="grid gap-4 sm:grid-cols-[180px_1fr]">
+            <Field label="Tipo de chave" htmlFor="pix-key-type" required>
+              <Select
+                id="pix-key-type"
+                value={keyType}
+                onChange={(event) => setKeyType(event.target.value as PixKeyType)}
+                disabled={saveMutation.isPending}
+              >
+                {KEY_TYPE_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Chave Pix" htmlFor="pix-key" required hint={selectedType.hint}>
+              <Input
+                id="pix-key"
+                value={pixKey}
+                onChange={(event) => setPixKey(event.target.value)}
+                placeholder={selectedType.placeholder}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={saveMutation.isPending}
+              />
+            </Field>
+            <Field label="Nome do recebedor" htmlFor="pix-holder" required hint="Nome exibido no aplicativo do banco ao pagar o Pix.">
+              <Input
+                id="pix-holder"
+                value={holderName}
+                onChange={(event) => setHolderName(event.target.value)}
+                placeholder="Ex.: Forge Academia"
+                maxLength={60}
+                disabled={saveMutation.isPending}
+              />
+            </Field>
+            <Field label="Cidade do recebedor" htmlFor="pix-city" required hint="Cidade do recebedor cadastrada na chave Pix.">
+              <Input
+                id="pix-city"
+                value={city}
+                onChange={(event) => setCity(event.target.value)}
+                placeholder="Ex.: São Paulo"
+                maxLength={40}
+                disabled={saveMutation.isPending}
+              />
+            </Field>
+          </div>
 
-          <div className="space-y-4 border-t border-cream-200 p-5">
+          <div className="flex flex-col-reverse gap-3 border-t border-cream-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
+            {data.configured ? (
+              <Button
+                type="button"
+                variant="dangerOutline"
+                icon={Trash2}
+                onClick={() => setClearOpen(true)}
+                disabled={saveMutation.isPending}
+              >
+                Limpar configuração
+              </Button>
+            ) : (
+              <span />
+            )}
+            <Button type="submit" icon={Save} loading={saveMutation.isPending}>
+              Salvar cobrança
+            </Button>
+          </div>
+        </form>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Pré-visualização do QR Code"
+          description="O QR Code abaixo usa a chave cadastrada, sem valor fixo. O valor da mensalidade é incluído em cada cobrança."
+          icon={QrCode}
+        />
+        {data.preview ? (
+          <div className="space-y-4 p-5 sm:p-6">
+            <div className="flex justify-center rounded-2xl border border-cream-200 bg-cream-50 p-4">
+              <img
+                src={data.preview.qrCodeDataUrl}
+                alt="Pré-visualização do QR Code Pix"
+                className="h-52 w-52 rounded-lg bg-white"
+              />
+            </div>
             <div>
-              <p className="mb-1.5 flex items-center gap-1.5 text-[13px] font-semibold text-ink-700">
-                <Webhook className="h-4 w-4 text-ink-400" /> URL do webhook de pagamentos
-              </p>
-              <div className="flex items-center gap-1.5">
-                <input
+              <p className="mb-1.5 text-[12px] font-semibold text-ink-700">Pix copia e cola (sem valor)</p>
+              <div className="flex items-start gap-1.5">
+                <textarea
                   readOnly
-                  value={data.webhookUrl}
-                  aria-label="URL do webhook de pagamentos"
+                  value={data.preview.payload}
+                  aria-label="Pix copia e cola de pré-visualização"
+                  rows={3}
                   onFocus={(event) => event.currentTarget.select()}
-                  className="h-9 min-w-0 flex-1 rounded-lg border border-cream-300 bg-cream-50 px-2.5 font-mono text-[11.5px] text-ink-700"
+                  className="min-w-0 flex-1 resize-none rounded-lg border border-cream-300 bg-cream-50 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-ink-700"
                 />
                 <button
                   type="button"
-                  onClick={() => void copyWebhook()}
-                  title="Copiar URL do webhook"
-                  aria-label="Copiar URL do webhook de pagamentos"
+                  onClick={() => void copyPayload()}
+                  title="Copiar Pix copia e cola"
+                  aria-label="Copiar Pix copia e cola"
                   className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-cream-300 bg-white text-ink-500 transition-colors hover:bg-cream-50 hover:text-ink-900"
                 >
                   <Copy className="h-4 w-4" />
                 </button>
               </div>
-              <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-400">
-                Cadastre esta URL no Asaas em <strong className="font-semibold text-ink-600">Integrações → Webhooks</strong>, informe o
-                mesmo token de <code className="font-mono">ASAAS_WEBHOOK_TOKEN</code> e selecione os eventos de checkout e cobrança
-                (CHECKOUT_PAID, CHECKOUT_CANCELED, CHECKOUT_EXPIRED, PAYMENT_RECEIVED, PAYMENT_CONFIRMED, PAYMENT_REFUNDED,
-                PAYMENT_DELETED, PAYMENT_CANCELLED).
-              </p>
             </div>
-
-            {usesLocalhost ? (
-              <div className="flex items-start gap-2.5 rounded-xl border border-warn-600/25 bg-warn-50 px-3.5 py-2.5 text-xs leading-relaxed text-warn-700">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>
-                  A URL atual usa endereço local. O Asaas precisa de uma URL pública HTTPS para enviar os webhooks — ajuste{' '}
-                  <code className="font-mono">PUBLIC_APP_URL</code> ao publicar a aplicação.
-                </span>
-              </div>
-            ) : null}
-
-            <div className="rounded-xl border border-cream-200 bg-cream-50 px-4 py-3 text-xs leading-relaxed text-ink-500">
-              <p className="font-semibold text-ink-800">Como o checkout funciona</p>
-              <p className="mt-1">
-                O Forge cria uma cobrança e um checkout hospedado no Asaas para cada mensalidade em aberto. O aluno paga via Pix ou
-                cartão na página do Asaas e é redirecionado de volta para{' '}
-                <code className="break-all font-mono text-ink-600">/mensalidades?pagamento=sucesso</code>. A confirmação chega pelo
-                webhook e também é reconciliada periodicamente pela API.
-              </p>
-            </div>
+            <ul className="space-y-1.5 text-[11.5px] leading-relaxed text-ink-400">
+              <li className="flex items-center gap-1.5">
+                <Check className="h-3.5 w-3.5 shrink-0 text-success-600" /> Payload BR Code (EMV) gerado pela própria API.
+              </li>
+              <li className="flex items-center gap-1.5">
+                <Check className="h-3.5 w-3.5 shrink-0 text-success-600" /> QR Code PNG enviado como imagem no cabeçalho do template do WhatsApp.
+              </li>
+              <li className="flex items-center gap-1.5">
+                <Check className="h-3.5 w-3.5 shrink-0 text-success-600" /> Nos detalhes da mensalidade, o QR Code inclui o valor e a identificação da cobrança.
+              </li>
+            </ul>
           </div>
-        </Card>
-      </div>
+        ) : (
+          <p className="p-5 text-xs leading-relaxed text-ink-400 sm:p-6">
+            Salve uma chave Pix válida para visualizar o QR Code e o código copia e cola.
+          </p>
+        )}
+      </Card>
 
-      <div className="space-y-6">
-        <Card>
-          <CardHeader
-            title="Variáveis de ambiente"
-            description="Configure no arquivo .env ao lado do docker-compose.yml e reinicie com docker compose up -d."
-            icon={Webhook}
-          />
-          <ul className="space-y-2.5 p-5">
-            <EnvVar
-              name="PAYMENT_PROVIDER"
-              example="Asaas"
-              description="Provedor de pagamentos online ativo. O adapter disponível é o Asaas Checkout."
-            />
-            <EnvVar
-              name="ASAAS_API_KEY"
-              example="sua_chave_de_api_asaas"
-              description="Chave de API gerada no painel do Asaas em Integrações → Chaves de API. Use a chave do sandbox durante os testes."
-            />
-            <EnvVar
-              name="ASAAS_BASE_URL"
-              example="sandbox: https://api-sandbox.asaas.com/v3 · produção: https://api.asaas.com/v3"
-              description="URL base da API do Asaas. A presença de sandbox na URL define o ambiente como Sandbox."
-            />
-            <EnvVar
-              name="ASAAS_WEBHOOK_TOKEN"
-              example="um_token_longo_e_aleatorio"
-              description="Token enviado pelo Asaas no cabeçalho asaas-access-token. A API rejeita webhooks sem correspondência."
-            />
-            <EnvVar
-              name="PAYMENT_CHECKOUT_EXPIRY_MINUTES"
-              example="1440"
-              description="Validade do link de pagamento em minutos. O padrão de 1440 minutos equivale a 24 horas."
-            />
-            <EnvVar
-              name="PUBLIC_APP_URL"
-              example="https://forge.suaacademia.com.br"
-              description="URL pública HTTPS da aplicação. É usada nos links de retorno do checkout, no link público de pagamento e nos webhooks."
-            />
-          </ul>
-        </Card>
-      </div>
+      <ConfirmDialog
+        open={clearOpen}
+        onOpenChange={(value) => {
+          if (!saveMutation.isPending) setClearOpen(value);
+        }}
+        title="Limpar configuração de Pix"
+        description="Remover a chave Pix da academia? As mensalidades deixarão de exibir o QR Code e novas cobranças pelo WhatsApp serão bloqueadas até configurar novamente. Esta ação não pode ser desfeita."
+        confirmLabel="Limpar configuração"
+        cancelLabel="Manter configuração"
+        tone="danger"
+        loading={saveMutation.isPending}
+        onConfirm={clearConfig}
+      />
     </div>
   );
 }

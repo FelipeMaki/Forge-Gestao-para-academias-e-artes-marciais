@@ -274,7 +274,6 @@ public static class DbSeeder
                         InvoiceId = invoice.Id,
                         Amount = invoice.Amount,
                         Method = PaymentMethod.Pix,
-                        Source = PaymentSource.Manual,
                         Status = PaymentStatus.Confirmed,
                         PaidAt = invoice.PaidAt,
                         CreatedAt = invoice.PaidAt ?? invoice.CreatedAt,

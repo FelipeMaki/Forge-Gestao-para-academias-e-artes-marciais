@@ -155,13 +155,18 @@ export function formatActionLabel(action: string): string {
     'instructor.create': 'Instrutor criado',
     'instructor.update': 'Instrutor atualizado',
     'settings.gym_update': 'Dados da academia atualizados',
+    'settings.billing_update': 'Configurações de cobrança atualizadas',
     'settings.whatsapp_update': 'Configurações de WhatsApp atualizadas',
     'invoice.generate': 'Mensalidades geradas',
-    'payment.manual_confirmed': 'Pagamento presencial registrado',
-    'payment.checkout_created': 'Link de pagamento gerado',
-    'payment.online_confirmed': 'Pagamento online confirmado',
-    'payment.refunded': 'Pagamento estornado',
+    'invoice.generate_month': 'Mensalidades geradas',
+    'invoice.cancel': 'Mensalidade cancelada',
     'invoice.cancelled': 'Mensalidade cancelada',
+    'payment.manual_confirmed': 'Pagamento registrado',
+    'payment.undo': 'Pagamento desfeito',
+    'whatsapp.reminder_queued': 'Lembrete automático enfileirado',
+    'whatsapp.manual_queued': 'Cobrança manual enfileirada',
+    'whatsapp.sent': 'Mensagem enviada pelo WhatsApp',
+    'whatsapp.failed': 'Falha no envio pelo WhatsApp',
     'whatsapp.opt_out': 'Aluno descadastrado do WhatsApp',
   };
   return labels[action] ?? formatEnum(action.replace(/\./g, ' '));
@@ -175,12 +180,10 @@ export function humanizeEnum(value: string | null | undefined): string {
 export const PAYMENT_METHOD_LABELS: Record<string, string> = {
   Pix: 'Pix',
   CreditCard: 'Cartão de crédito',
-  Boleto: 'Boleto',
+  DebitCard: 'Cartão de débito',
   Cash: 'Dinheiro',
   BankTransfer: 'Transferência',
-  CardInPerson: 'Cartão presencial',
   Other: 'Outro',
-  Online: 'Pix ou cartão (online)',
 };
 
 export const INVOICE_STATUS_LABELS: Record<string, string> = {

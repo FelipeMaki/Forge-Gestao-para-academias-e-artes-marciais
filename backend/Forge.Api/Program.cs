@@ -16,7 +16,6 @@ using Forge.Api.Features.Settings;
 using Forge.Api.Features.Students;
 using Forge.Api.Features.Webhooks;
 using Forge.Api.Infrastructure;
-using Forge.Api.Integrations.Payments;
 using Forge.Api.Integrations.WhatsApp;
 using Forge.Api.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -97,20 +96,7 @@ builder.Services.AddSingleton(sp =>
         AdminForcePasswordChange = GetBool(c, "ADMIN_FORCE_PASSWORD_CHANGE", true),
         SeedDemoData = GetBool(c, "SEED_DEMO_DATA", false),
         AutomationIntervalSeconds = GetInt(c, "AUTOMATION_INTERVAL_SECONDS", 60),
-        PaymentReconcileMinutes = GetInt(c, "PAYMENT_RECONCILE_MINUTES", 5),
         CookieSecure = AppOptions.ParseCookieSecure(c["COOKIE_SECURE"]),
-    };
-});
-builder.Services.AddSingleton(sp =>
-{
-    var c = sp.GetRequiredService<IConfiguration>();
-    return new PaymentOptions
-    {
-        Provider = c["PAYMENT_PROVIDER"] ?? "Asaas",
-        AsaasApiKey = c["ASAAS_API_KEY"] ?? string.Empty,
-        AsaasBaseUrl = c["ASAAS_BASE_URL"] ?? "https://api-sandbox.asaas.com/v3",
-        AsaasWebhookToken = c["ASAAS_WEBHOOK_TOKEN"] ?? string.Empty,
-        CheckoutExpiryMinutes = GetInt(c, "PAYMENT_CHECKOUT_EXPIRY_MINUTES", 1440),
     };
 });
 builder.Services.AddSingleton(sp =>
@@ -131,11 +117,10 @@ builder.Services.AddSingleton(sp =>
 builder.Services.AddSingleton<IAppClock, AppClock>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<AuditService>();
+builder.Services.AddSingleton<PixService>();
 builder.Services.AddScoped<BillingService>();
 builder.Services.AddScoped<WhatsAppService>();
-builder.Services.AddHttpClient("asaas", client => client.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddHttpClient("whatsapp", client => client.Timeout = TimeSpan.FromSeconds(20));
-builder.Services.AddSingleton<IPaymentGateway, AsaasPaymentGateway>();
 builder.Services.AddSingleton<IWhatsAppGateway, MetaWhatsAppGateway>();
 if (!isTesting)
 {
@@ -240,7 +225,6 @@ builder.Services.AddRateLimiter(options =>
 
     options.AddPolicy("auth", context => FixedWindow(context, 20));
     options.AddPolicy("sensitive", context => FixedWindow(context, 20));
-    options.AddPolicy("public", context => FixedWindow(context, 60));
     options.AddPolicy("webhooks", context => FixedWindow(context, 120));
 });
 

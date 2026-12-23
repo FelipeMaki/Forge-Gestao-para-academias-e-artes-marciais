@@ -1,9 +1,10 @@
 # Forge — Gestão para academias e artes marciais
 
 Sistema completo de gestão para academias, com interface em português (pt-BR), valores em BRL e fuso
-`America/Sao_Paulo`. O **Forge** reúne cadastro de alunos, turmas e matrículas, mensalidades, pagamentos
-presenciais e online (Pix e cartão via **Asaas Checkout**), lembretes automáticos de mensalidade vencida pela
-**API oficial do WhatsApp Cloud (Meta)**, controle de equipe com dois perfis e trilha de auditoria.
+`America/Sao_Paulo`. O **Forge** reúne cadastro de alunos, turmas e matrículas, mensalidades, cobrança via
+**Pix gerado localmente** (BR Code EMV + QR Code, sem gateway ou API bancária), registro de pagamentos
+presenciais, lembretes automáticos e manuais de mensalidade pelo **WhatsApp Cloud API (Meta)** e controle de
+equipe com dois perfis e trilha de auditoria.
 
 Identidade visual: grafite + laranja-chama + off-white, wordmark **FORGE** com o conceito de bigorna e faísca,
 tipografia **Barlow Condensed** (títulos) + **Inter** (texto).
@@ -19,7 +20,7 @@ tipografia **Barlow Condensed** (títulos) + **Inter** (texto).
 - [Desenvolvimento local sem Docker](#desenvolvimento-local-sem-docker)
 - [Primeiro acesso e credenciais](#primeiro-acesso-e-credenciais)
 - [Variáveis de ambiente](#variáveis-de-ambiente)
-- [Pagamentos online — Asaas Checkout](#pagamentos-online--asaas-checkout)
+- [Cobrança via Pix e pagamentos](#cobrança-via-pix-e-pagamentos)
 - [WhatsApp oficial — Meta Cloud API](#whatsapp-oficial--meta-cloud-api)
 - [Backup e restauração](#backup-e-restauração)
 - [Testes, lint e CI](#testes-lint-e-ci)
@@ -36,21 +37,23 @@ tipografia **Barlow Condensed** (títulos) + **Inter** (texto).
 | --- | --- |
 | Front-end | React 19, TypeScript, Vite 8, Tailwind CSS 4, TanStack Query, React Router, Recharts, Sonner, Radix Dialog |
 | API | .NET 10 (ASP.NET Core Minimal APIs), Entity Framework Core 10, Npgsql, ASP.NET Identity |
-| Banco | PostgreSQL 18 (relacional + colunas **JSONB** para payloads de auditoria, webhooks, pagamentos e WhatsApp) |
+| Banco | PostgreSQL 18 (relacional + colunas **JSONB** para payloads de auditoria, webhooks e WhatsApp) |
+| Cobrança | Pix BR Code (EMV) + CRC16 + QR Code PNG gerados na própria API (`QRCoder`); sem gateway de pagamento |
 | Produção | Docker Compose: `web` (Nginx unprivileged), `api` (.NET runtime não-root, filesystem read-only) e `db` (PostgreSQL) |
 | Testes | Backend: xUnit + `WebApplicationFactory` (InMemory e PostgreSQL real); Front-end: Vitest + Testing Library; E2E: smoke em Node 24 e Playwright |
 
-Não há banco NoSQL nem Redis: a fila de lembretes do WhatsApp e o controle de idempotência de webhooks usam
-o próprio PostgreSQL. Os dados não relacionais (payloads recebidos/enviados) ficam em colunas `jsonb`.
+Não há banco NoSQL, Redis nem gateway de pagamento externo: a fila de lembretes do WhatsApp e o controle de
+idempotência de webhooks usam o próprio PostgreSQL, e o Pix é montado localmente a partir da chave cadastrada
+pela academia. Os dados não relacionais (payloads recebidos/enviados) ficam em colunas `jsonb`.
 
 Fluxo resumido:
 
 ```
 Navegador ──▶ Nginx (:8080) ──/api/──▶ API .NET (:8080) ──▶ PostgreSQL (:5432)
                                           │
-                                          ├─▶ Asaas API (checkout hospedado + consulta de status)
-                                          ├─▶ Meta WhatsApp Cloud API (templates utilitários)
-                                          └─▶ BillingAutomationWorker (fila, atraso, janela de envio e reconciliação)
+                                          ├─▶ Pix local (BR Code EMV + CRC16 + QR Code PNG, sem API externa)
+                                          ├─▶ Meta WhatsApp Cloud API (mídia do QR Code + template utilitário)
+                                          └─▶ BillingAutomationWorker (fila, atraso, janela de envio e retentativas)
 ```
 
 ---
@@ -58,19 +61,24 @@ Navegador ──▶ Nginx (:8080) ──/api/──▶ API .NET (:8080) ──�
 ## Funcionalidades
 
 - **Dashboard**: visão do mês (recebido, em aberto, vencido, taxa de inadimplência), agenda de aulas por dia da
-  semana, aniversariantes, últimos pagamentos e status das automações (WhatsApp e pagamentos).
+  semana, aniversariantes, últimos pagamentos e indicadores do WhatsApp (lembretes do mês, entregues e se a
+  integração + chave Pix estão configuradas).
 - **Alunos**: cadastro completo com plano, dia de vencimento, modalidades/graduações, responsável (para menores),
-  consentimento de WhatsApp (opt-in) e histórico de mensalidades. Inativação preserva o histórico e cancela
-  mensalidades e lembretes pendentes.
+  consentimento de WhatsApp (opt-in) e histórico de mensalidades. A lista traz a ação **Cobrar no WhatsApp** em
+  **Ações** (e no card mobile): envia imediatamente a cobrança da mensalidade pendente mais antiga pelo template
+  oficial, com o QR Code Pix no cabeçalho; fica desabilitada para aluno inativo ou sem opt-in. Inativação preserva
+  o histórico e cancela mensalidades e lembretes pendentes.
 - **Turmas**: criação e edição com modalidade, instrutor, horários, capacidade e sala; matrícula e remoção de
   alunos com validação de vagas e duplicidade.
-- **Mensalidades**: geração mensal idempotente para alunos ativos com plano ativo, registro de pagamento
-  presencial (Dinheiro, Transferência, Cartão presencial, Outro), cancelamento (Admin), link de pagamento
-  Pix/cartão (Asaas Checkout), sincronização de status, estorno (Admin) e lembretes de WhatsApp manuais.
+- **Mensalidades**: geração mensal idempotente para alunos ativos com plano ativo; QR Code Pix e Pix copia e cola
+  gerados localmente nos detalhes da cobrança em aberto; registro de pagamento com **forma de pagamento
+  obrigatória** (Dinheiro, Pix, Cartão de crédito, Cartão de débito, Transferência ou Outro); cancelamento
+  (Admin); **Desfazer pagamento** (Admin) que marca o pagamento como **Desfeito** e reabre a mensalidade como
+  pendente; lembretes de WhatsApp manuais (inclusive pela lista de alunos).
 - **Configurações** (somente Administrador): dados da academia, modalidades, planos, instrutores, equipe,
-  WhatsApp, pagamentos e auditoria. Modalidades e planos sem alunos, turmas ou mensalidades vinculados podem ser
-  excluídos definitivamente (com confirmação e auditoria); quando há vínculos, a API responde `409` e orienta a
-  inativar o item para preservar o histórico.
+  WhatsApp, **Cobrança** (chave Pix) e auditoria. Modalidades e planos sem alunos, turmas ou mensalidades
+  vinculados podem ser excluídos definitivamente (com confirmação e auditoria); quando há vínculos, a API responde
+  `409` e orienta a inativar o item para preservar o histórico.
 - **Equipe**: criação de acessos (Administrador ou Recepção) com senha inicial forte gerada, redefinição de
   senha com encerramento de sessões antigas e bloqueio de auto-desativação/auto-rebaixamento do último admin.
 - **Auditoria**: registro de ações sensíveis com usuário, data/hora (São Paulo), IP e detalhes em JSONB.
@@ -84,10 +92,10 @@ Existem apenas dois perfis — **não há login de professor**:
 | Área | Administrador | Recepção |
 | --- | --- | --- |
 | Dashboard, alunos, turmas e matrículas | Sim | Sim |
-| Mensalidades: gerar, pagar presencialmente, gerar link, lembrete, sincronizar pagamento | Sim | Sim |
-| Cancelar mensalidade e estornar pagamento | Sim | Não |
+| Mensalidades: gerar, registrar pagamento, lembrete no WhatsApp, cobrar aluno no WhatsApp | Sim | Sim |
+| Cancelar mensalidade e desfazer pagamento | Sim | Não |
 | Configurações: academia, modalidades, planos, instrutores | Sim | Não |
-| Equipe, WhatsApp, Pagamentos e Auditoria | Sim | Não |
+| Equipe, WhatsApp, Cobrança (chave Pix) e Auditoria | Sim | Não |
 
 A rota `/configuracoes` só é acessível ao Administrador no front-end, e a API aplica as políticas
 `AdminOnly` / `AdminOrReception` em cada endpoint.
@@ -188,8 +196,9 @@ de uma nova senha antes de liberar o sistema.
 - Com `SEED_DEMO_DATA=true`, também é criado o usuário de demonstração da recepção
   (`DEMO_RECEPTION_EMAIL`, padrão `recepcao@forge.local`) com a senha definida em `DEMO_RECEPTION_PASSWORD`
   (sem troca obrigatória; se a senha não for preenchida, o usuário não é criado e a API registra um aviso),
-  além de modalidades, planos, instrutores, alunos, turmas e mensalidades de exemplo. O `.env.example` deixa
-  `SEED_DEMO_DATA=false` e `DEMO_RECEPTION_PASSWORD` vazio; use `SEED_DEMO_DATA=false` em produção.
+  além de modalidades, planos, instrutores, alunos, turmas, mensalidades e pagamentos de exemplo (com formas de
+  pagamento manuais, como Pix). O `.env.example` deixa `SEED_DEMO_DATA=false` e `DEMO_RECEPTION_PASSWORD` vazio;
+  use `SEED_DEMO_DATA=false` em produção.
 
 Regras de senha (API e interface): mínimo de 12 caracteres, letra maiúscula, letra minúscula, número,
 caractere especial e pelo menos 5 caracteres distintos. Após 5 tentativas erradas a conta fica bloqueada por
@@ -199,7 +208,8 @@ caractere especial e pelo menos 5 caracteres distintos. Após 5 tentativas errad
 
 ## Variáveis de ambiente
 
-Arquivo `.env` na raiz (veja `.env.example`). Segredos nunca são exibidos na interface nem versionados.
+Arquivo `.env` na raiz (veja `.env.example`). Segredos nunca são exibidos na interface nem versionados. Não há
+variáveis de gateway de pagamento (`ASAAS_*` / `PAYMENT_*`): a chave Pix é cadastrada na própria interface.
 
 | Variável | Descrição | Padrão |
 | --- | --- | --- |
@@ -209,17 +219,11 @@ Arquivo `.env` na raiz (veja `.env.example`). Segredos nunca são exibidos na in
 | `ADMIN_FORCE_PASSWORD_CHANGE` | Exige troca de senha no primeiro login | `true` |
 | `SEED_DEMO_DATA` | Cria dados e usuário de demonstração | `false` |
 | `DEMO_RECEPTION_EMAIL`, `DEMO_RECEPTION_PASSWORD` | Usuário demo da recepção (somente com `SEED_DEMO_DATA=true` e senha preenchida) | `recepcao@forge.local` / vazio |
-| `PUBLIC_APP_URL` | URL pública HTTPS usada em links de retorno, link de pagamento e webhooks | `http://localhost:8080` |
+| `PUBLIC_APP_URL` | URL pública HTTPS da aplicação, usada como referência para configurar o webhook do WhatsApp na Meta (`{PUBLIC_APP_URL}/api/webhooks/whatsapp`) | `http://localhost:8080` |
 | `APP_TIMEZONE` | Fuso para regras de negócio e exibição | `America/Sao_Paulo` |
 | `TRUSTED_PROXIES` | Redes/IPs confiáveis para `X-Forwarded-For`/`X-Forwarded-Proto` (CIDRs separados por vírgula); fora delas os cabeçalhos são ignorados | Redes privadas + loopback |
 | `COOKIE_SECURE` | `Secure` nos cookies de sessão/CSRF: `always` (atrás de HTTPS), `none` ou `same-as-request` | `same-as-request` |
 | `AUTOMATION_INTERVAL_SECONDS` | Intervalo do worker de automação | `60` |
-| `PAYMENT_RECONCILE_MINUTES` | Intervalo de reconciliação de checkouts pendentes | `5` |
-| `PAYMENT_CHECKOUT_EXPIRY_MINUTES` | Validade dos links de pagamento | `1440` |
-| `PAYMENT_PROVIDER` | Provedor online ativo (`Asaas`) | `Asaas` |
-| `ASAAS_API_KEY` | Chave de API do Asaas | vazio |
-| `ASAAS_BASE_URL` | `https://api-sandbox.asaas.com/v3` (sandbox) ou `https://api.asaas.com/v3` (produção) | sandbox |
-| `ASAAS_WEBHOOK_TOKEN` | Token validado no cabeçalho `asaas-access-token` | vazio |
 | `WHATSAPP_PHONE_NUMBER_ID` | Phone Number ID do WhatsApp Business | vazio |
 | `WHATSAPP_ACCESS_TOKEN` | Token da API (recomendado: usuário do sistema, permanente) | vazio |
 | `WHATSAPP_APP_SECRET` | App Secret da Meta, usado para validar `X-Hub-Signature-256` | vazio |
@@ -231,47 +235,67 @@ Arquivo `.env` na raiz (veja `.env.example`). Segredos nunca são exibidos na in
 
 ---
 
-## Pagamentos online — Asaas Checkout
+## Cobrança via Pix e pagamentos
 
-O Forge usa checkout **hospedado** do Asaas (Pix e cartão de crédito): nenhum dado de cartão passa pelos
-servidores do Forge. O adapter `AsaasPaymentGateway` implementa `IPaymentGateway` e pode ser trocado sem
-alterar as regras de cobrança.
+O Forge **não integra gateway ou API de pagamento**. A cobrança via Pix é montada localmente a partir da chave
+Pix da própria academia, e o pagamento é confirmado manualmente pela recepção quando o aluno paga (presencial ou
+por Pix). Nenhum dado de cartão ou credencial bancária passa ou é armazenado no sistema.
 
-### Ativação passo a passo
+### Configuração da chave Pix
 
-1. Crie uma conta no Asaas e comece pelo **sandbox** (`https://sandbox.asaas.com`).
-2. Gere uma chave de API em **Integrações → Chaves de API**.
-3. Preencha no `.env`:
-   ```env
-   PAYMENT_PROVIDER=Asaas
-   ASAAS_API_KEY=sua_chave
-   ASAAS_BASE_URL=https://api-sandbox.asaas.com/v3
-   ASAAS_WEBHOOK_TOKEN=um_token_longo_e_aleatorio
-   PUBLIC_APP_URL=https://forge.suaacademia.com.br
-   ```
-4. Publique a aplicação em uma URL pública **HTTPS** e reinicie: `docker compose up -d --build`.
-   (Webhooks do Asaas não alcançam `localhost`; para testes locais use um túnel HTTPS, como o ngrok ou
-   cloudflared, apontando para a porta 8080 e ajuste `PUBLIC_APP_URL`.)
-5. No Asaas, em **Integrações → Webhooks**, cadastre:
-   - URL: `{PUBLIC_APP_URL}/api/webhooks/payments/asaas`
-   - Token: o mesmo valor de `ASAAS_WEBHOOK_TOKEN` (enviado no cabeçalho `asaas-access-token`)
-   - Eventos: `CHECKOUT_PAID`, `CHECKOUT_CANCELED`, `CHECKOUT_EXPIRED`, `PAYMENT_RECEIVED`,
-     `PAYMENT_CONFIRMED`, `PAYMENT_REFUNDED`, `PAYMENT_DELETED`, `PAYMENT_CANCELLED` (o webhook também aceita
-     `CHECKOUT_CANCELLED`).
-6. Em **Mensalidades**, abra uma cobrança em aberto, clique em **Gerar link Pix ou cartão**, copie o link
-   público (`/api/public/pay/{token}`) e pague no sandbox para validar a confirmação automática.
-7. Para produção, troque `ASAAS_BASE_URL` para `https://api.asaas.com/v3`, use a chave de produção e refaça o
-   cadastro do webhook na conta de produção.
+Em **Configurações → Cobrança** (somente Administrador), preencha:
 
-### Como funciona
+- **Tipo de chave**: `CPF`, `CNPJ`, `E-mail`, `Telefone` ou `Chave aleatória` (`cpf`, `cnpj`, `email`, `phone`,
+  `random`);
+- **Chave Pix**, **Nome do recebedor** (até 60 caracteres) e **Cidade do recebedor** (até 40 caracteres).
 
-- Cada mensalidade em aberto gera uma cobrança e um checkout no Asaas; o Forge guarda o payload em JSONB.
-- O link público `/api/public/pay/{token}` redireciona o aluno ao checkout hospedado.
-- Retornos do checkout vão para `{PUBLIC_APP_URL}/mensalidades?pagamento=sucesso|cancelado|expirado`.
-- A confirmação chega pelo webhook (idempotente, com eventos processados registrados em `ProcessedWebhookEvents`)
-  e também por reconciliação periódica (`BillingAutomationWorker`) para checkouts pendentes.
-- A página **Configurações → Pagamentos** mostra o ambiente (Sandbox/Produção), o que já está configurado, a
-  URL do webhook e as variáveis de ambiente esperadas, sem exibir segredos.
+A API valida e normaliza a chave conforme o tipo (CPF/CNPJ só dígitos, e-mail em minúsculas, telefone em
+E.164 com `+`, chave aleatória de 16 a 77 caracteres) e grava em `GymSettings` (`PixKeyType`, `PixKey`,
+`PixHolderName`, `PixCity`). A tela mostra uma **pré-visualização** (payload BR Code sem valor e QR Code PNG em
+data URL) e permite **limpar a configuração** (com confirmação). Salvar dados parcialmente/inválidos retorna
+`400`; limpar tudo (campos nulos/vazios) remove a configuração. Cada alteração gera auditoria
+`settings.billing_update`.
+
+Endpoints: `GET /api/settings/billing` (retorna `pixKeyType`, `pixKey`, `pixHolderName`, `pixCity`,
+`configured` e `preview: { payload, qrCodeDataUrl }`) e `PUT /api/settings/billing`.
+
+### Como o Pix é gerado
+
+- A API monta o payload **BR Code (EMV)** com a chave cadastrada (`00`, `26` com `br.gov.bcb.pix`, `52`, `53`
+  moeda `986`, `54` valor opcional, `58` `BR`, `59` recebedor, `60` cidade, `62` com `05` identificador da
+  cobrança), finaliza com `6304` e o **CRC16** em hexadecimal maiúsculo.
+- Para cada mensalidade, o identificador (`txId`) é `FORGE` + 20 caracteres hex do ID da cobrança, e o valor da
+  mensalidade é incluído no campo `54`.
+- O **QR Code PNG** é renderizado localmente (`QRCoder`, correção de erro M) e devolvido como data URL para a
+  interface; no envio pelo WhatsApp, o PNG é enviado à Meta pela Media API.
+- Os detalhes da mensalidade retornam `pixConfigured` e `pix: { payload, qrCodeDataUrl }` somente enquanto a
+  mensalidade está pendente e a chave Pix está configurada (mensalidades pagas ou canceladas retornam
+  `pix: null`). A listagem/detalhe calcula o status exibido como **Vencida** quando pendente e com vencimento
+  passado.
+- A migração `RemoveAsaasAddPix` remove as colunas de checkout/online de `Payments` e adiciona as colunas Pix em
+  `GymSettings`; pagamentos já confirmados permanecem no histórico.
+
+### Registro manual de pagamento
+
+- Em **Mensalidades → Detalhes**, enquanto a mensalidade está pendente/vencida, a recepção registra o pagamento
+  escolhendo obrigatoriamente uma **forma de pagamento** entre: **Dinheiro, Pix, Cartão de crédito, Cartão de
+  débito, Transferência ou Outro**. A API rejeita método ausente ou não aceito com `400`.
+- Podem ser informados data do pagamento (padrão hoje) e observação (até 500 caracteres). O pagamento é criado
+  como `Confirmed`, a mensalidade fica `Paid` e os lembretes na fila são cancelados.
+- **Desfazer pagamento** (somente Administrador, botão nos detalhes ou em cada pagamento confirmado):
+  `POST /api/payments/{id}/undo` marca o pagamento como `Refunded` (exibido como **Desfeito**) e, se não houver
+  outro pagamento confirmado na mensalidade, reabre a cobrança como `Pending`, limpando `PaidAt` e
+  `PaymentMethod`. Não há contato com banco ou gateway — o estorno financeiro é operacional, fora do sistema.
+- **Cancelar mensalidade** (somente Administrador) só é permitido para mensalidades pendentes e cancela os
+  lembretes na fila.
+
+### O que foi removido
+
+Foram removidos o gateway Asaas e todas as rotas de pagamento online: `GET /api/public/pay/{token}`,
+`POST /api/webhooks/payments/asaas`, `GET /api/settings/payments`, `POST /api/invoices/{id}/checkout`,
+`POST /api/invoices/{id}/sync`, `POST /api/invoices/{id}/refund` (nomenclatura antiga de estorno), além das
+colunas `Provider*`, `CheckoutUrl`, `PublicToken`, `ExpiresAt`, `Source` e `RawData` de `Payments`. Rotas
+removidas sob `/api/*` respondem `401` para anônimos (política de fallback) e `404` para usuários autenticados.
 
 ---
 
@@ -279,32 +303,38 @@ alterar as regras de cobrança.
 
 Os lembretes usam a **API oficial do WhatsApp Cloud (Meta)**, sem automação por QR Code. A integração só é
 considerada configurada quando `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET` e
-`WHATSAPP_WEBHOOK_VERIFY_TOKEN` estão preenchidos.
+`WHATSAPP_WEBHOOK_VERIFY_TOKEN` estão preenchidos. O envio de cobranças também exige a **chave Pix configurada**
+em **Configurações → Cobrança**.
 
 ### Template
 
 Crie no WhatsApp Manager um template **utilitário** chamado `mensalidade_vencida` (idioma `pt_BR`) com:
 
-- **Corpo** com três variáveis, nesta ordem:
+- **Cabeçalho de imagem** (`IMAGE`) — o Forge gera o QR Code Pix da mensalidade localmente, faz upload do PNG
+  pela Media API (`POST /{WHATSAPP_API_VERSION}/{WHATSAPP_PHONE_NUMBER_ID}/media`) e envia o `id` da mídia no
+  parâmetro de imagem do cabeçalho.
+- **Corpo** com quatro variáveis, nesta ordem:
   - `{{1}}` — primeiro nome do aluno
   - `{{2}}` — mês de referência (`MM/aaaa`)
-  - `{{3}}` — vencimento (`dd/MM/aaaa`)
+  - `{{3}}` — data de vencimento (`dd/MM/aaaa`)
+  - `{{4}}` — valor da mensalidade em BRL (ex.: `R$ 199,90`)
+- **Sem botão de URL.**
 
-  Exemplo de texto: `Olá, {{1}}! Sua mensalidade de {{2}}, com vencimento em {{3}}, está em aberto. Regularize para continuar seus treinos.`
-- **Botão de URL dinâmica** apontando para `{PUBLIC_APP_URL}/api/public/pay/{{1}}` — o Forge envia como
-  parâmetro do botão o token público do checkout da mensalidade, gerando um link curto de pagamento.
+Exemplo de texto: `Olá, {{1}}! Sua mensalidade de {{2}}, com vencimento em {{3}}, no valor de {{4}}, está em aberto. Pague pelo QR Code Pix abaixo e regularize seus treinos.`
 
 Aguarde a aprovação do template na Meta antes de ativar a automação. Nome e idioma podem ser ajustados em
 **Configurações → WhatsApp** (ou por `WHATSAPP_TEMPLATE_NAME` / `WHATSAPP_TEMPLATE_LANGUAGE`).
 
 ### Ativação passo a passo
 
-1. Crie um app em [Meta for Developers](https://developers.facebook.com/), adicione o produto **WhatsApp** e
+1. Cadastre a chave Pix da academia em **Configurações → Cobrança**.
+2. Crie um app em [Meta for Developers](https://developers.facebook.com/), adicione o produto **WhatsApp** e
    vincule um número do WhatsApp Business.
-2. Crie o template utilitário acima e aguarde a aprovação.
-3. Gere um token permanente de **usuário do sistema** com permissão `whatsapp_business_messaging` e copie o
+3. Crie o template utilitário acima (cabeçalho de imagem + quatro variáveis no corpo, sem botão) e aguarde a
+   aprovação.
+4. Gere um token permanente de **usuário do sistema** com permissão `whatsapp_business_messaging` e copie o
    **Phone Number ID** e o **App Secret** do app.
-4. Preencha o `.env` (e ajuste `PUBLIC_APP_URL` para a URL pública HTTPS) e reinicie os containers:
+5. Preencha o `.env` (e ajuste `PUBLIC_APP_URL` para a URL pública HTTPS) e reinicie os containers:
    ```env
    WHATSAPP_PHONE_NUMBER_ID=...
    WHATSAPP_ACCESS_TOKEN=...
@@ -314,29 +344,38 @@ Aguarde a aprovação do template na Meta antes de ativar a automação. Nome e 
    WHATSAPP_TEMPLATE_NAME=mensalidade_vencida
    WHATSAPP_TEMPLATE_LANGUAGE=pt_BR
    ```
-5. No app da Meta, em **WhatsApp → Configuração → Webhook**:
+6. No app da Meta, em **WhatsApp → Configuração → Webhook**:
    - URL de retorno: `{PUBLIC_APP_URL}/api/webhooks/whatsapp`
    - Token de verificação: o mesmo de `WHATSAPP_WEBHOOK_VERIFY_TOKEN`
    - Assine o campo `messages` (a Meta também envia status `sent`, `delivered`, `read`, `failed`, usados para
      atualizar o status de cada lembrete).
-6. Em **Configurações → WhatsApp**, ative a automação, escolha os dias de atraso (1 a 365, máximo 10), o limite
+7. Em **Configurações → WhatsApp**, ative a automação, escolha os dias de atraso (1 a 365, máximo 10), o limite
    de lembretes por mensalidade (1 a 10), a janela de envio e se envia apenas em dias úteis.
-7. Garanta que o app tenha o número de telefone do aluno cadastrado com DDI (`+55...`) e o aluno com
+8. Garanta que o app tenha o número de telefone do aluno cadastrado com DDI (`+55...`) e o aluno com
    **opt-in de WhatsApp** marcado (o padrão no cadastro é autorizado).
 
 ### Regras da automação
 
-- **Lembrete manual** (nos detalhes da mensalidade): exige mensalidade pendente/vencida, aluno ativo, opt-in,
-  gateway do WhatsApp configurado e cria/reutiliza um checkout ativo para o link de pagamento.
-- **Lembrete automático**: exige gateway do WhatsApp e de pagamentos configurados, automação habilitada em
-  Configurações → WhatsApp, aluno ativo com opt-in, mensalidade vencida há um dos dias configurados, limite de
-  lembretes não atingido e envio dentro da janela permitida (fuso `America/Sao_Paulo`).
+- **Lembrete manual nos detalhes da mensalidade** (`POST /api/invoices/{id}/whatsapp-reminder`): exige
+  mensalidade pendente, aluno ativo, opt-in, WhatsApp configurado e chave Pix configurada. A mensagem é enviada
+  imediatamente pela Meta; se houver falha temporária, ela permanece `Queued` com nova tentativa agendada e a
+  resposta informa status/mensagem/erro.
+- **Cobrar no WhatsApp** na lista de alunos (`POST /api/students/{id}/whatsapp-charge`): escolhe a mensalidade
+  pendente mais antiga do aluno (vencimento e depois criação), enfileira e envia imediatamente pelo mesmo fluxo
+  síncrono, sem fallback `wa.me`. Enquanto ela continuar pendente, novas cobranças continuam mirando a mesma
+  mensalidade. Sem mensalidade pendente retorna `400`; sem chave Pix configurada retorna `400` com orientação
+  para configurá-la em Configurações → Cobrança.
+- **Lembrete automático**: exige WhatsApp configurado **e** chave Pix configurada, automação habilitada em
+  Configurações → WhatsApp, aluno ativo com opt-in, mensalidade pendente vencida há um dos dias configurados,
+  limite de lembretes não atingido e envio dentro da janela permitida (fuso `America/Sao_Paulo`; opcionalmente
+  apenas dias úteis). Há deduplicação por mensalidade + dias de atraso + template.
 - **Fila e retentativas**: os envios ficam numa fila no PostgreSQL processada pelo `BillingAutomationWorker`.
-  Falhas são retentadas com backoff por até 5 tentativas; o status é atualizado pelo webhook (`sent`,
-  `delivered`, `read`, `failed`).
+  Falhas são retentadas com backoff de 1, 5, 15, 60 e 240 minutos por até 5 tentativas; o status é atualizado
+  pelo webhook (`sent`, `delivered`, `read`, `failed`). Mensagens de mensalidades já pagas/canceladas ou de
+  alunos sem opt-in/inativos são canceladas antes do envio.
 - **Opt-out**: respostas recebidas no webhook contendo `SAIR`, `PARAR`, `CANCELAR`, `STOP` ou `DESCADASTRAR`
-  desmarcam automaticamente o opt-in do aluno. O webhook POST valida a assinatura `X-Hub-Signature-256`
-  (HMAC-SHA256 com `WHATSAPP_APP_SECRET`).
+  desmarcam automaticamente o opt-in do aluno e cancelam a fila dele. O webhook POST valida a assinatura
+  `X-Hub-Signature-256` (HMAC-SHA256 com `WHATSAPP_APP_SECRET`).
 - Exemplo de payload de webhook e de chamada à Meta ficam gravados em JSONB para auditoria.
 
 ---
@@ -376,15 +415,15 @@ chmod +x scripts/backup.sh scripts/restore.sh
 ### Testes automatizados
 
 ```powershell
-# Backend: 43 testes + 6 de integração PostgreSQL (49 no total quando FORGE_TEST_POSTGRES está definido).
+# Backend: 42 testes + 6 de integração PostgreSQL (48 no total quando FORGE_TEST_POSTGRES está definido).
 # Cobre autenticação, CSRF, lockout, rate limit, limites de corpo, permissões, alunos/turmas, catálogo
-# (incluindo exclusão protegida de modalidades/planos), cobrança, webhooks Asaas, WhatsApp, automação,
-# dashboard, gateways e validade de payloads.
+# (incluindo exclusão protegida de modalidades/planos), cobrança, Pix local/BR Code, remoção do gateway,
+# pagamentos e desfazer pagamento, WhatsApp, automação, dashboard e validade de payloads.
 cd backend\Forge.Api.Tests
 dotnet test
 
-# Front-end (40 testes: helpers de formato, política/gerador de senha, cliente HTTP/CSRF, LoginPage,
-# SettingsPage com abas e exclusão de catálogo)
+# Front-end (42 testes em 6 arquivos: helpers de formato, política/gerador de senha, cliente HTTP/CSRF,
+# LoginPage e SettingsPage com abas, cobrança Pix, pré-visualização de QR Code e exclusão de catálogo)
 cd ..\..\frontend
 npm run typecheck
 npm run lint
@@ -394,9 +433,9 @@ npm run build
 
 | Suíte | Comando | Testes | Dependências |
 | --- | --- | --- | --- |
-| Backend (xUnit + InMemory) | `dotnet test` em `backend/Forge.Api.Tests` | 43 (+6 de integração ignorados sem banco) | Nenhuma |
-| Integração PostgreSQL | `FORGE_TEST_POSTGRES=... dotnet test` | 6 (total 49) | PostgreSQL 18 com permissão de `CREATE DATABASE` |
-| Front-end (Vitest) | `npm run test` em `frontend` | 40 | Nenhuma (jsdom) |
+| Backend (xUnit + InMemory) | `dotnet test` em `backend/Forge.Api.Tests` | 42 (+6 de integração ignorados sem banco) | Nenhuma |
+| Integração PostgreSQL | `FORGE_TEST_POSTGRES=... dotnet test` | 6 (total 48) | PostgreSQL 18 com permissão de `CREATE DATABASE` |
+| Front-end (Vitest) | `npm run test` em `frontend` | 42 (6 arquivos) | Nenhuma (jsdom) |
 | Smoke da API | `node scripts/e2e/smoke.mjs` | 12 etapas | Stack em execução |
 | Navegador (Playwright) | `npm run e2e` em `frontend` | 7 (1 é ignorado sem a recepção existente) | Stack em execução + Chromium |
 
@@ -404,7 +443,8 @@ npm run build
 
 Os testes marcados com `[PostgresFact]` validam as migrações EF Core (inclusive alinhamento entre snapshot e modelo),
 round-trip e operadores JSONB, índices únicos/filtrados, chaves estrangeiras (restrição, inserção e cascata),
-precisão de `numeric(10,2)` e idempotência concorrente do webhook Asaas. Cada teste cria um banco descartável
+precisão de `numeric(10,2)`, presença das colunas Pix em `GymSettings` e ausência das colunas de gateway em
+`Payments`, além da idempotência concorrente do webhook WhatsApp. Cada teste cria um banco descartável
 `forge_it_<guid>` no servidor apontado por `FORGE_TEST_POSTGRES` e o remove ao final (encerrando sessões
 remanescentes).
 
@@ -426,7 +466,10 @@ O script `scripts/e2e/smoke.mjs` (Node 24, sem dependências) exercita a stack e
 CSRF: SPA e deep-link pelo Nginx, `/health` e cabeçalhos de segurança, rotas protegidas, CSRF/Origin, login do
 administrador (incluindo troca de senha obrigatória), catálogo, ciclo de vida de aluno, permissões da recepção,
 criação/troca de senha/desativação de recepção temporária com revogação imediata, webhooks inválidos/malformados/
-grandes, link público de pagamento sem vazar `Referer` e logout. As variáveis seguem o mesmo contrato do Playwright:
+grandes, confirmação de que o gateway/rotas de pagamento online foram removidos (`401` anônimo / `404`
+autenticado) e de que `GET /api/settings/billing` e `GET /api/settings/whatsapp` expõem os campos esperados
+(chave Pix, preview QR e indicadores de integração sem `paymentsConfigured`), e logout. As variáveis seguem o
+mesmo contrato do Playwright:
 
 ```powershell
 $env:E2E_BASE_URL = 'http://localhost:8080'
@@ -435,7 +478,6 @@ $env:E2E_ADMIN_PASSWORD = '<senha-atual-do-admin>'
 $env:E2E_ADMIN_NEW_PASSWORD = '<nova-senha>'            # só se o admin exigir troca
 $env:E2E_RECEPTION_EMAIL = 'recepcao@forge.local'       # opcional
 $env:E2E_RECEPTION_PASSWORD = '<senha-atual-da-recepcao>'
-$env:E2E_ASAAS_WEBHOOK_TOKEN = '<token>'                # opcional (testa JSON malformado -> 400)
 $env:E2E_WHATSAPP_APP_SECRET = '<app-secret>'           # opcional (testa JSON malformado -> 400)
 node scripts/e2e/smoke.mjs
 ```
@@ -548,25 +590,27 @@ GitHub Actions. A política de reporte de vulnerabilidades está em [SECURITY.md
   `/api/auth/change-password`, respondendo `403 password_change_required` no restante. Renomear a si mesmo não
   derruba a própria sessão.
 - **Rate limit**: janelas fixas de 1 minuto por cliente (IP, ou usuário + IP quando autenticado): `auth` e
-  `sensitive` 20/min, `public` 60/min e `webhooks` 120/min. Excedentes recebem `429` com `Retry-After` e corpo JSON
+  `sensitive` 20/min e `webhooks` 120/min. Excedentes recebem `429` com `Retry-After` e corpo JSON
   `{ "code": "rate_limited" }`.
 - **Erros e limites de corpo**: JSON malformado, enum inválido e query/rota inválidos viram `400` no mesmo envelope
   JSON de erro; APIs limitam o corpo a 64 KB e webhooks a 512 KB (inclusive com `Content-Length` antecipado) com
-  `413`, além de leitura limitada no provedor (Asaas 256.000 bytes, WhatsApp 512.000 bytes). O Nginx também limita
-  `/api/` a 1 MB e `/api/public/pay/` a 16 KB.
+  `413`, além de leitura limitada no provedor (WhatsApp 512.000 bytes). O Nginx também limita `/api/` a 1 MB.
 - **Proxy reverso confiável**: `X-Forwarded-For`/`X-Forwarded-Proto` só são aceitos de `TRUSTED_PROXIES`; o Nginx
   é a única borda exposta.
 - **Autorização**: políticas `AdminOnly` e `AdminOrReception` por endpoint; recepção não acessa configurações,
-  equipe, auditoria, cancelamentos ou estornos.
+  equipe, auditoria, cancelamentos ou desfazer pagamentos.
 - **Auditoria**: ações sensíveis gravadas com usuário, IP, timestamp e detalhes em JSONB.
-- **Segredos**: somente em variáveis de ambiente; `.env` fora do Git; respostas de configurações expõem apenas
-  indicadores de presença, nunca os valores. O token do webhook Asaas é comparado em tempo constante.
-- **Webhooks**: Asaas valida `asaas-access-token`; WhatsApp valida `X-Hub-Signature-256` (HMAC-SHA256) sobre o
-  corpo bruto; ambos são idempotentes com eventos processados em `ProcessedWebhookEvents`.
+- **Segredos e Pix**: credenciais da Meta somente em variáveis de ambiente; `.env` fora do Git; respostas de
+  configurações expõem apenas indicadores de presença, nunca os valores dos segredos. A chave Pix fica em
+  `GymSettings`, é visível apenas para o Administrador em Configurações → Cobrança e é usada localmente para montar
+  o BR Code e o QR Code — não há gateway, API bancária, dados de cartão nem segredos de pagamento no sistema.
+- **Webhooks**: somente o WhatsApp é exposto (`GET|POST /api/webhooks/whatsapp`); o POST valida a assinatura
+  `X-Hub-Signature-256` (HMAC-SHA256) sobre o corpo bruto e é idempotente com eventos processados em
+  `ProcessedWebhookEvents`. O token de verificação do GET é comparado em tempo constante.
 - **Cabeçalhos e containers**: o Nginx centraliza uma única versão dos cabeçalhos de segurança (CSP, HSTS,
-  `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin` e `no-referrer` no link
-  público `/api/public/pay/`, `Permissions-Policy` e COOP), removendo os cabeçalhos duplicados da API. Containers
-  não-root, filesystem read-only, `cap_drop: ALL` e `no-new-privileges`.
+  `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` e
+  COOP), removendo os cabeçalhos duplicados da API. Containers não-root, filesystem read-only, `cap_drop: ALL` e
+  `no-new-privileges`.
 - **Dependências e código**: auditoria de NuGet e npm, gitleaks (segredos no histórico), Trivy (configuração de
   Dockerfiles e infraestrutura), CodeQL (C# e TypeScript/JavaScript) e Dependabot semanal.
 
@@ -583,14 +627,17 @@ GitHub Actions. A política de reporte de vulnerabilidades está em [SECURITY.md
   aleatórios (ex.: 32+ caracteres). Nunca reutilize os valores do `.env.example` nem versione o `.env`.
 - [ ] **Primeiro acesso**: mantenha `ADMIN_FORCE_PASSWORD_CHANGE=true` até trocar a senha inicial do administrador e
   não deixe `SEED_DEMO_DATA=true` em produção (`DEMO_RECEPTION_PASSWORD` vazio).
-- [ ] **Integrações**: use chaves de produção do Asaas (`ASAAS_BASE_URL=https://api.asaas.com/v3`) e
-  credenciais/template aprovado do WhatsApp; cadastre os webhooks com os tokens corretos e valide o recebimento real.
+- [ ] **Cobrança Pix**: cadastre em **Configurações → Cobrança** a chave Pix correta da academia (tipo, chave, nome
+  e cidade do recebedor) e confira a pré-visualização do QR Code antes de divulgar.
+- [ ] **Integrações**: use credenciais de produção do WhatsApp Cloud API (Meta) e o template `mensalidade_vencida`
+  aprovado com cabeçalho de imagem + quatro variáveis no corpo e sem botão de URL; cadastre o webhook
+  `{PUBLIC_APP_URL}/api/webhooks/whatsapp` com o token de verificação e valide o recebimento real.
 - [ ] **Banco**: não publique a porta do PostgreSQL (o compose já não a expõe), use o volume persistente
   `forge_pgdata` e monitore espaço em disco.
 - [ ] **Backups**: agende `scripts/backup.ps1`/`scripts/backup.sh`, teste periodicamente `restore` e guarde cópias
   fora do servidor (os arquivos contêm dados pessoais e chaves).
 - [ ] **Observabilidade**: monitore `GET /health` e os logs dos containers; acompanhe falhas de webhook e a fila de
-  lembretes em Configurações → WhatsApp/Pagamentos.
+  lembretes em Configurações → WhatsApp.
 - [ ] **Atualizações**: mantenha imagens base, pacotes NuGet/npm e GitHub Actions atualizados (Dependabot) e revise os
   alertas do Code Scanning/Trivy.
 - [ ] **Auditoria e acessos**: use contas individuais (sem compartilhar senha), desative imediatamente quem sair e
@@ -621,8 +668,8 @@ GitHub Actions. A política de reporte de vulnerabilidades está em [SECURITY.md
 │   │   ├── Domain/              # entidades
 │   │   ├── Features/            # endpoints: Auth, Catalog, Students, Classes, Billing, Dashboard, Settings, Webhooks
 │   │   ├── Infrastructure/      # opções, relógio, CSRF, limites, revogação de sessão, auditoria, validação
-│   │   ├── Integrations/        # AsaasPaymentGateway, MetaWhatsAppGateway
-│   │   └── Services/            # BillingService, WhatsAppService, worker de automação
+│   │   ├── Integrations/        # WhatsApp/MetaWhatsAppGateway (somente Meta WhatsApp Cloud API)
+│   │   └── Services/            # BillingService, PixService, WhatsAppService, worker de automação
 │   └── Forge.Api.Tests/         # xUnit (WebApplicationFactory + InMemory) e testes [PostgresFact]
 └── frontend/
     ├── nginx.conf               # proxy /api, SPA fallback, cabeçalhos de segurança
@@ -643,15 +690,18 @@ GitHub Actions. A política de reporte de vulnerabilidades está em [SECURITY.md
 - **Catálogo**: `/api/modalities`, `/api/plans`, `/api/instructors` (incluindo `DELETE /api/modalities/{id}` e
   `DELETE /api/plans/{id}`, somente Admin; `204` se excluído, `404` se inexistente e `409` se vinculado a
   alunos, turmas ou mensalidades)
-- **Alunos**: `/api/students`, `/api/students/{id}`
+- **Alunos**: `/api/students`, `/api/students/{id}`, `POST /api/students/{id}/whatsapp-charge` (cobrança manual
+  pelo WhatsApp da mensalidade pendente mais antiga)
 - **Turmas**: `/api/classes`, `/api/classes/{id}`, `/api/classes/{id}/enrollments`
 - **Financeiro**: `/api/invoices`, `/api/invoices/summary`, `/api/invoices/{id}`, `/api/invoices/generate`,
-  `/api/invoices/{id}/pay|checkout|cancel|whatsapp-reminder`, `/api/payments/{id}/sync|refund`
+  `/api/invoices/{id}/pay|cancel|whatsapp-reminder`, `POST /api/payments/{id}/undo` (Admin)
 - **Dashboard**: `/api/dashboard`
 - **Configurações**: `/api/settings/gym`, `/api/settings/whatsapp`, `/api/settings/whatsapp/test`,
-  `/api/settings/payments`, `/api/users`, `/api/users/{id}`, `/api/users/{id}/reset-password`, `/api/audit`
-- **Público/Webhooks**: `/health`, `GET /api/public/pay/{token}`,
-  `POST /api/webhooks/payments/asaas`, `GET|POST /api/webhooks/whatsapp`
+  `/api/settings/billing` (GET/PUT), `/api/users`, `/api/users/{id}`, `/api/users/{id}/reset-password`,
+  `/api/audit`
+- **Público/Webhooks**: `/health`, `GET|POST /api/webhooks/whatsapp`
+- **Removidos**: `/api/public/pay/{token}`, `/api/webhooks/payments/asaas`, `/api/settings/payments`,
+  `/api/invoices/{id}/checkout|sync`, `/api/payments/{id}/refund`
 
 ---
 
@@ -660,14 +710,23 @@ GitHub Actions. A política de reporte de vulnerabilidades está em [SECURITY.md
 - **Docker Desktop não instalado / UAC**: no Windows, a instalação do Docker Desktop exige um administrador.
   Instale com `winget install -e --id Docker.DockerDesktop` em um terminal elevado, reinicie se solicitado e
   aguarde o engine iniciar antes de rodar `docker compose up -d --build`.
-- **Webhook não chega**: Asaas e Meta exigem URL pública HTTPS. Ajuste `PUBLIC_APP_URL` e recrie os containers;
-  as telas Configurações → Pagamentos e Configurações → WhatsApp exibem a URL exata a cadastrar e avisam quando
-  ela aponta para `localhost`.
-- **Lembrete não é enviado**: verifique em Configurações → WhatsApp se a integração e os pagamentos estão
-  configurados, se a automação está ativa, se o aluno tem opt-in e está ativo, se a mensalidade está vencida
-  nos dias escolhidos e se o horário atual está dentro da janela de envio.
-- **Link de pagamento não confirma**: confirme `ASAAS_API_KEY`, `ASAAS_BASE_URL` e o webhook com o token
-  correto; use **Atualizar** nos detalhes da mensalidade para sincronizar o pagamento manualmente.
+- **Webhook do WhatsApp não chega**: a Meta exige URL pública HTTPS. Ajuste `PUBLIC_APP_URL`, recrie os
+  containers e cadastre `{PUBLIC_APP_URL}/api/webhooks/whatsapp` na Meta com o `WHATSAPP_WEBHOOK_VERIFY_TOKEN`.
+- **QR Code Pix não aparece nos detalhes**: confirme em **Configurações → Cobrança** se a chave Pix está
+  configurada (tipo, chave, recebedor e cidade válidos). A pré-visualização deve exibir QR Code e Pix copia e
+  cola; mensalidades pagas/canceladas não exibem Pix.
+- **Lembrete/cobrança não é enviada**: verifique em Configurações → WhatsApp se as credenciais da Meta e a chave
+  Pix estão configuradas (indicadores `integrationConfigured` e `pixConfigured`), se a automação está ativa, se o
+  aluno tem opt-in e está ativo, se a mensalidade está vencida nos dias escolhidos e se o horário atual está
+  dentro da janela de envio. Confirme também se o template aprovado tem cabeçalho de imagem e as quatro variáveis
+  no corpo, sem botão de URL.
+- **Cobrança manual retorna erro**: sem mensalidade pendente ou sem chave Pix a API responde `400` com orientação;
+  se a Meta falhar temporariamente, a mensagem fica `Queued` com nova tentativa agendada e é retentada pelo worker
+  (até 5 tentativas com backoff). Verifique as credenciais `WHATSAPP_*` e os logs da API.
+- **Mensagem fica em “Na fila”**: o worker processa a fila a cada `AUTOMATION_INTERVAL_SECONDS`; falhas
+  temporárias são retentadas em 1, 5, 15, 60 e 240 minutos, até 5 tentativas.
+- **Desfazer pagamento não aparece**: a ação é exclusiva do perfil **Administrador** e só está disponível para
+  pagamentos com status **Confirmado**.
 - **`docker compose` falha com `invalid URL escape "% a"`**: o diretório atual contém `%`. Use o junction
   descrito na seção [Subindo com Docker](#subindo-com-docker-recomendado) ou execute os scripts de
   `scripts/`, que já contornam o problema.

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Eye, FilterX, Pencil, Power, Search, UserCheck, UserPlus, Users } from 'lucide-react';
+import { Eye, FilterX, MessageCircle, Pencil, Power, Search, UserCheck, UserPlus, Users } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -21,7 +21,7 @@ import { api, toQuery } from '../lib/api';
 import { formatCurrency, formatPhone, initials } from '../lib/format';
 import { useDebouncedValue } from '../lib/hooks';
 import { studentStatusLabel, studentStatusTone } from '../lib/status';
-import type { Modality, Paged, StudentListItem, StudentStatus } from '../lib/types';
+import type { Modality, Paged, StudentListItem, StudentStatus, WhatsAppChargeResponse } from '../lib/types';
 
 const PAGE_SIZE = 10;
 
@@ -71,6 +71,25 @@ export function StudentsPage() {
         })}`,
       ),
     placeholderData: (previous) => previous,
+  });
+
+  const chargeMutation = useMutation({
+    mutationFn: (studentId: string) =>
+      api<WhatsAppChargeResponse>(`/api/students/${studentId}/whatsapp-charge`, { method: 'POST' }),
+    onSuccess: (result, studentId) => {
+      if (result.status === 'Failed' || result.status === 'Cancelled') {
+        toast.error(result.message || result.errorMessage || 'Não foi possível enviar a cobrança pelo WhatsApp.');
+      } else {
+        toast.success(result.message || 'Cobrança enviada pelo WhatsApp.');
+      }
+      void queryClient.invalidateQueries({ queryKey: ['invoices'] });
+      void queryClient.invalidateQueries({ queryKey: ['invoice-summary'] });
+      void queryClient.invalidateQueries({ queryKey: ['invoice', result.invoiceId] });
+      void queryClient.invalidateQueries({ queryKey: ['student-invoices', studentId] });
+      void queryClient.invalidateQueries({ queryKey: ['student', studentId] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+    onError: (error: Error) => toast.error(error.message),
   });
 
   const deactivateMutation = useMutation({
@@ -219,7 +238,16 @@ export function StudentsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-cream-200">
-                  {items.map((student) => (
+                  {items.map((student) => {
+                    const charging = chargeMutation.isPending && chargeMutation.variables === student.id;
+                    const chargeDisabled = student.status !== 'Active' || !student.whatsAppOptIn || chargeMutation.isPending;
+                    const chargeHint =
+                      student.status !== 'Active'
+                        ? 'Aluno inativo'
+                        : !student.whatsAppOptIn
+                          ? 'Aluno sem opt-in no WhatsApp'
+                          : 'Cobrar no WhatsApp';
+                    return (
                     <tr key={student.id} className="group transition-colors hover:bg-cream-50/70">
                       <td className="px-5 py-3.5">
                         <div className="flex items-center gap-3">
@@ -306,6 +334,16 @@ export function StudentsPage() {
                           >
                             <Pencil className="h-4 w-4" />
                           </button>
+                          <button
+                            type="button"
+                            title={chargeHint}
+                            aria-label={`Cobrar ${student.fullName} no WhatsApp`}
+                            disabled={chargeDisabled}
+                            onClick={() => chargeMutation.mutate(student.id)}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-400 transition-colors hover:bg-success-50 hover:text-success-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-400"
+                          >
+                            {charging ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" /> : <MessageCircle className="h-4 w-4" />}
+                          </button>
                           {student.status === 'Active' ? (
                             <button
                               type="button"
@@ -330,7 +368,8 @@ export function StudentsPage() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -339,7 +378,10 @@ export function StudentsPage() {
 
           {/* Cards (mobile/tablet) */}
           <div className="space-y-3 lg:hidden">
-            {items.map((student) => (
+            {items.map((student) => {
+              const charging = chargeMutation.isPending && chargeMutation.variables === student.id;
+              const chargeDisabled = student.status !== 'Active' || !student.whatsAppOptIn || chargeMutation.isPending;
+              return (
               <Card key={student.id} className="p-4">
                 <div className="flex items-start gap-3">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-ink-900 text-xs font-bold text-cream-50">
@@ -406,8 +448,28 @@ export function StudentsPage() {
                     />
                   )}
                 </div>
+                <Button
+                  variant="dark"
+                  size="sm"
+                  icon={MessageCircle}
+                  className="mt-2 w-full"
+                  disabled={chargeDisabled}
+                  loading={charging}
+                  title={
+                    student.status !== 'Active'
+                      ? 'Aluno inativo'
+                      : !student.whatsAppOptIn
+                        ? 'Aluno sem opt-in no WhatsApp'
+                        : 'Enviar cobrança da mensalidade pendente pelo WhatsApp'
+                  }
+                  aria-label={`Cobrar ${student.fullName} no WhatsApp`}
+                  onClick={() => chargeMutation.mutate(student.id)}
+                >
+                  Cobrar no WhatsApp
+                </Button>
               </Card>
-            ))}
+              );
+            })}
             <Card>
               <Pagination page={data!.page} pageSize={data!.pageSize} total={data!.total} onPageChange={setPage} />
             </Card>

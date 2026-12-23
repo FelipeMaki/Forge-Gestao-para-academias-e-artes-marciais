@@ -28,6 +28,10 @@ public class GymSettings
     public string? State { get; set; }
     public string? ZipCode { get; set; }
     public int DefaultDueDay { get; set; } = 10;
+    public string? PixKeyType { get; set; }
+    public string? PixKey { get; set; }
+    public string? PixHolderName { get; set; }
+    public string? PixCity { get; set; }
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
@@ -181,19 +185,11 @@ public class Payment
     public Invoice Invoice { get; set; } = null!;
     public decimal Amount { get; set; }
     public PaymentMethod Method { get; set; }
-    public PaymentSource Source { get; set; }
-    public PaymentStatus Status { get; set; } = PaymentStatus.Pending;
-    public string? Provider { get; set; }
-    public string? ProviderCheckoutId { get; set; }
-    public string? ProviderPaymentId { get; set; }
-    public string? CheckoutUrl { get; set; }
-    public string? PublicToken { get; set; }
-    public DateTimeOffset? ExpiresAt { get; set; }
+    public PaymentStatus Status { get; set; } = PaymentStatus.Confirmed;
     public DateTimeOffset? PaidAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public Guid? CreatedByUserId { get; set; }
     public string? Notes { get; set; }
-    public string? RawData { get; set; }
 }
 
 public class WhatsAppSettings

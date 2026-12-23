@@ -3,8 +3,8 @@ using Forge.Api.Infrastructure;
 namespace Forge.Api.Services;
 
 /// <summary>
-/// Periodic billing automation: queues WhatsApp reminders, drains the outbox-like queue
-/// stored in PostgreSQL, and reconciles pending online payments with the gateway.
+/// Periodic billing automation: queues WhatsApp reminders with Pix QR codes and drains
+/// the outbox-like queue stored in PostgreSQL.
 /// </summary>
 public sealed class BillingAutomationWorker(
     IServiceScopeFactory scopeFactory,
@@ -14,23 +14,13 @@ public sealed class BillingAutomationWorker(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var interval = TimeSpan.FromSeconds(Math.Clamp(appOptions.AutomationIntervalSeconds, 5, 3600));
-        var reconcileInterval = TimeSpan.FromMinutes(Math.Clamp(appOptions.PaymentReconcileMinutes, 1, 1440));
-        var lastReconcile = DateTimeOffset.MinValue;
 
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 using var scope = scopeFactory.CreateScope();
-                var billing = scope.ServiceProvider.GetRequiredService<BillingService>();
                 var whatsApp = scope.ServiceProvider.GetRequiredService<WhatsAppService>();
-
-                if (DateTimeOffset.UtcNow - lastReconcile >= reconcileInterval)
-                {
-                    await billing.ReconcilePendingPaymentsAsync(stoppingToken);
-                    lastReconcile = DateTimeOffset.UtcNow;
-                }
-
                 await whatsApp.EnqueueAutomaticRemindersAsync(stoppingToken);
                 await whatsApp.ProcessQueueAsync(stoppingToken);
             }
@@ -40,7 +30,7 @@ public sealed class BillingAutomationWorker(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Erro na automação financeira. A rotina tentará novamente no próximo ciclo.");
+                logger.LogError(ex, "Erro na automação de cobranças. A rotina tentará novamente no próximo ciclo.");
             }
 
             try

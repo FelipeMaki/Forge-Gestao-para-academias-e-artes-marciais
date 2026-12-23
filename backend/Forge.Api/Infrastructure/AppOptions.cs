@@ -1,14 +1,5 @@
 namespace Forge.Api.Infrastructure;
 
-public sealed class PaymentOptions
-{
-    public string Provider { get; init; } = "Asaas";
-    public string AsaasApiKey { get; init; } = string.Empty;
-    public string AsaasBaseUrl { get; init; } = "https://api-sandbox.asaas.com/v3";
-    public string AsaasWebhookToken { get; init; } = string.Empty;
-    public int CheckoutExpiryMinutes { get; init; } = 1440;
-}
-
 public sealed class WhatsAppOptions
 {
     public string PhoneNumberId { get; init; } = string.Empty;
@@ -43,7 +34,6 @@ public sealed class AppOptions
     public bool AdminForcePasswordChange { get; init; } = true;
     public bool SeedDemoData { get; init; }
     public int AutomationIntervalSeconds { get; init; } = 60;
-    public int PaymentReconcileMinutes { get; init; } = 5;
     public CookieSecureMode CookieSecure { get; init; } = CookieSecureMode.SameAsRequest;
 
     /// <summary>

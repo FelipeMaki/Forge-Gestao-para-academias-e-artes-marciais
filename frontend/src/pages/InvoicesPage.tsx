@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CalendarPlus,
-  CheckCircle2,
   CircleDollarSign,
   Clock,
   Eye,
@@ -14,7 +13,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { GenerateInvoicesModal } from '../components/GenerateInvoicesModal';
@@ -57,39 +56,11 @@ import type {
 const PAGE_SIZE = 10;
 const VALID_STATUSES = ['pending', 'overdue', 'paid', 'cancelled'];
 
-type PaymentNotice = { tone: 'success' | 'warn'; title: string; text: string };
-
-function noticeFromParam(param: string): PaymentNotice | null {
-  switch (param) {
-    case 'sucesso':
-      return {
-        tone: 'success',
-        title: 'Pagamento concluído!',
-        text: 'Assim que o Asaas confirmar o pagamento, a mensalidade será marcada como paga automaticamente. Use "Atualizar" nos detalhes para consultar o status.',
-      };
-    case 'cancelado':
-      return {
-        tone: 'warn',
-        title: 'Pagamento cancelado',
-        text: 'O checkout foi cancelado pelo aluno. O link de pagamento continua disponível até a data de expiração.',
-      };
-    case 'expirado':
-      return {
-        tone: 'warn',
-        title: 'Link de pagamento expirado',
-        text: 'Gere um novo link de pagamento nos detalhes da mensalidade e reenvie ao aluno.',
-      };
-    default:
-      return null;
-  }
-}
-
 export function InvoicesPage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const invoiceParam = searchParams.get('invoice');
-  const paymentParam = searchParams.get('pagamento');
   const studentIdParam = searchParams.get('studentId') ?? '';
 
   const [searchInput, setSearchInput] = useState('');
@@ -101,8 +72,6 @@ export function InvoicesPage() {
   const [month, setMonth] = useState('');
   const [page, setPage] = useState(1);
   const [generateOpen, setGenerateOpen] = useState(false);
-  const [notice, setNotice] = useState<PaymentNotice | null>(() => (paymentParam ? noticeFromParam(paymentParam) : null));
-  const [handledPaymentParam, setHandledPaymentParam] = useState<string | null>(null);
 
   // Return to page 1 whenever a filter changes (adjust state during render).
   const filterKey = `${search}|${status}|${month}|${studentIdParam}`;
@@ -111,25 +80,6 @@ export function InvoicesPage() {
     setPageFilterKey(filterKey);
     if (page !== 1) setPage(1);
   }
-
-  // Show the checkout-return notice whenever a new payment result arrives in the query string
-  // (adjust state during render; the initial value is already handled by the useState initializer).
-  if (paymentParam && paymentParam !== handledPaymentParam) {
-    setHandledPaymentParam(paymentParam);
-    setNotice(noticeFromParam(paymentParam));
-  }
-
-  // Payment return from Asaas hosted checkout: refresh data and clean the URL.
-  useEffect(() => {
-    if (!paymentParam) return;
-    void queryClient.invalidateQueries({ queryKey: ['invoices'] });
-    void queryClient.invalidateQueries({ queryKey: ['invoice-summary'] });
-    void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-    const next = new URLSearchParams(searchParams);
-    next.delete('pagamento');
-    setSearchParams(next, { replace: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paymentParam]);
 
   const summaryQuery = useQuery({
     queryKey: ['invoice-summary'],
@@ -211,7 +161,7 @@ export function InvoicesPage() {
     <div className="animate-fade-in">
       <PageHeader
         title="Mensalidades"
-        subtitle="Gere cobranças mensais, registre pagamentos presenciais, compartilhe links Pix/cartão e acompanhe os lembretes de WhatsApp."
+        subtitle="Gere cobranças mensais, exiba o QR Code Pix, registre pagamentos e acompanhe os lembretes de WhatsApp."
         eyebrow="Financeiro"
         actions={
           <Button icon={CalendarPlus} onClick={() => setGenerateOpen(true)}>
@@ -219,39 +169,6 @@ export function InvoicesPage() {
           </Button>
         }
       />
-
-      {notice ? (
-        <div
-          role="status"
-          className={`mb-5 flex items-start gap-3 rounded-2xl border p-4 ${
-            notice.tone === 'success' ? 'border-success-500/25 bg-success-50' : 'border-warn-600/25 bg-warn-50'
-          }`}
-        >
-          <span
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-              notice.tone === 'success' ? 'bg-success-100 text-success-700' : 'bg-warn-100 text-warn-700'
-            }`}
-          >
-            {notice.tone === 'success' ? <CheckCircle2 className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className={`text-sm font-semibold ${notice.tone === 'success' ? 'text-success-700' : 'text-warn-700'}`}>{notice.title}</p>
-            <p className={`mt-0.5 text-[13px] leading-relaxed ${notice.tone === 'success' ? 'text-success-700/85' : 'text-warn-700/90'}`}>
-              {notice.text}
-            </p>
-          </div>
-          <button
-            type="button"
-            aria-label="Fechar aviso"
-            onClick={() => setNotice(null)}
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors ${
-              notice.tone === 'success' ? 'text-success-700 hover:bg-success-100' : 'text-warn-700 hover:bg-warn-100'
-            }`}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      ) : null}
 
       {summary ? (
         <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -569,7 +486,7 @@ export function InvoicesPage() {
 
       <p className="mt-5 flex items-center gap-1.5 text-[11px] text-ink-400">
         <Wallet className="h-3.5 w-3.5" />
-        Pagamentos presenciais disponíveis: dinheiro, transferência, cartão na recepção ou outro. Pix e cartão online usam o checkout Asaas.
+        Pagamentos aceitos no registro: dinheiro, Pix, cartão de crédito, cartão de débito, transferência ou outro. O QR Code Pix é gerado localmente com a chave cadastrada em Configurações → Cobrança.
       </p>
 
       <GenerateInvoicesModal open={generateOpen} onOpenChange={setGenerateOpen} />

@@ -4,10 +4,8 @@ import {
   Ban,
   CheckCircle2,
   Copy,
-  CreditCard,
-  ExternalLink,
-  Link2,
   MessageCircle,
+  QrCode,
   ReceiptText,
   RefreshCw,
   RotateCcw,
@@ -39,7 +37,7 @@ import {
   reminderStatusLabel,
   reminderStatusTone,
 } from '../lib/status';
-import type { CheckoutInfo, ConfirmedPaymentInfo, InvoiceDetail, MessageResponse, PaymentItem, PaymentMethod } from '../lib/types';
+import type { ConfirmedPaymentInfo, InvoiceDetail, MessageResponse, PaymentItem, PaymentMethod } from '../lib/types';
 import { Badge, Button, ConfirmDialog, ErrorState, Field, Input, Modal, Select, Spinner } from './ui';
 
 interface InvoiceDetailModalProps {
@@ -60,11 +58,12 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
   const queryClient = useQueryClient();
 
   const [payFormOpen, setPayFormOpen] = useState(false);
-  const [method, setMethod] = useState<PaymentMethod>('Cash');
+  const [method, setMethod] = useState<PaymentMethod | ''>('');
+  const [methodError, setMethodError] = useState<string | null>(null);
   const [paidDate, setPaidDate] = useState(todayInputDate());
   const [payNotes, setPayNotes] = useState('');
   const [cancelOpen, setCancelOpen] = useState(false);
-  const [refundTarget, setRefundTarget] = useState<PaymentItem | ConfirmedPaymentInfo | null>(null);
+  const [undoTarget, setUndoTarget] = useState<PaymentItem | ConfirmedPaymentInfo | null>(null);
 
   const detailQuery = useQuery({
     queryKey: ['invoice', invoiceId],
@@ -81,28 +80,17 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
   };
 
   const payMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (paymentMethod: PaymentMethod) =>
       api<InvoiceDetail>(`/api/invoices/${invoiceId}/pay`, {
         method: 'POST',
-        body: { method, paidDate: paidDate || null, notes: payNotes.trim() || null },
+        body: { method: paymentMethod, paidDate: paidDate || null, notes: payNotes.trim() || null },
       }),
     onSuccess: () => {
-      toast.success('Pagamento presencial registrado e mensalidade quitada.');
+      toast.success('Pagamento registrado e mensalidade quitada.');
       setPayFormOpen(false);
+      setMethod('');
+      setMethodError(null);
       setPayNotes('');
-      if (invoiceId) invalidateAll(invoiceId);
-    },
-    onError: (error: Error) => toast.error(error.message),
-  });
-
-  const checkoutMutation = useMutation({
-    mutationFn: () => api<CheckoutInfo>(`/api/invoices/${invoiceId}/checkout`, { method: 'POST' }),
-    onSuccess: (checkout) => {
-      toast.success(
-        checkout.checkoutUrl
-          ? 'Link de pagamento gerado. Envie o link público ao aluno ou compartilhe o checkout.'
-          : 'Cobrança online criada.',
-      );
       if (invoiceId) invalidateAll(invoiceId);
     },
     onError: (error: Error) => toast.error(error.message),
@@ -127,40 +115,30 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
     onError: (error: Error) => toast.error(error.message),
   });
 
-  const syncMutation = useMutation({
-    mutationFn: (paymentId: string) => api<InvoiceDetail>(`/api/payments/${paymentId}/sync`, { method: 'POST' }),
+  const undoMutation = useMutation({
+    mutationFn: (paymentId: string) => api<InvoiceDetail>(`/api/payments/${paymentId}/undo`, { method: 'POST' }),
     onSuccess: () => {
-      toast.success('Pagamento sincronizado com o provedor.');
+      toast.success('Pagamento desfeito. A mensalidade voltou a ficar pendente.');
+      setUndoTarget(null);
       if (invoiceId) invalidateAll(invoiceId);
     },
     onError: (error: Error) => toast.error(error.message),
   });
 
-  const refundMutation = useMutation({
-    mutationFn: (paymentId: string) => api<InvoiceDetail>(`/api/payments/${paymentId}/refund`, { method: 'POST' }),
-    onSuccess: () => {
-      toast.success('Pagamento estornado. A mensalidade voltou a ficar pendente.');
-      setRefundTarget(null);
-      if (invoiceId) invalidateAll(invoiceId);
-    },
-    onError: (error: Error) => toast.error(error.message),
-  });
-
-  const copyLink = async (url: string) => {
-    const ok = await copyToClipboard(url);
-    if (ok) toast.success('Link copiado para a área de transferência.');
-    else toast.error('Não foi possível copiar o link. Selecione e copie manualmente.');
+  const copyText = async (value: string, successMessage: string) => {
+    const ok = await copyToClipboard(value);
+    if (ok) toast.success(successMessage);
+    else toast.error('Não foi possível copiar. Selecione o texto e copie manualmente.');
   };
 
   const detail = detailQuery.data;
   const isPayable = detail ? detail.status === 'Pending' || detail.status === 'Overdue' : false;
-  const checkout = detail?.activeCheckout ?? null;
 
   return (
     <Modal
       open
       onOpenChange={(value) => {
-        if (!payMutation.isPending && !cancelMutation.isPending && !refundMutation.isPending) onOpenChange(value);
+        if (!payMutation.isPending && !cancelMutation.isPending && !undoMutation.isPending) onOpenChange(value);
       }}
       title={detail ? `Mensalidade de ${detail.studentName}` : 'Mensalidade'}
       description={detail ? `${formatReferenceMonth(detail.referenceMonth)} · ${detail.planName}` : 'Detalhes, pagamentos e lembretes enviados'}
@@ -243,78 +221,61 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
           {/* Ações para mensalidades em aberto */}
           {isPayable ? (
             <div className="grid gap-4 lg:grid-cols-3">
-              {/* Cobrança online */}
+              {/* Pix */}
               <section className="rounded-2xl border border-cream-200 bg-white p-4">
                 <div className="flex items-center gap-2">
                   <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-flame-50 text-flame-600">
-                    <CreditCard className="h-4 w-4" />
+                    <QrCode className="h-4 w-4" />
                   </span>
-                  <h3 className="font-display text-lg font-semibold tracking-wide text-ink-900">Cobrança online</h3>
+                  <h3 className="font-display text-lg font-semibold tracking-wide text-ink-900">Pagamento via Pix</h3>
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-ink-400">
-                  Gere um checkout hospedado no Asaas (Pix ou cartão). O mesmo link é usado nos lembretes de WhatsApp.
+                  Mostre o QR Code ou copie o código Pix para o aluno pagar. O valor da mensalidade já está incluído.
                 </p>
 
-                {checkout ? (
+                {detail.pix ? (
                   <div className="mt-3 space-y-2.5 rounded-xl border border-flame-500/20 bg-flame-50/60 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-flame-700">Link público</span>
-                      {checkout.expiresAt ? (
-                        <span className="text-[11px] text-ink-400">expira {formatDateTime(checkout.expiresAt)}</span>
-                      ) : null}
+                    <img
+                      src={detail.pix.qrCodeDataUrl}
+                      alt={`QR Code Pix da mensalidade de ${detail.studentName}`}
+                      className="mx-auto h-44 w-44 rounded-lg bg-white p-1.5"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        readOnly
+                        value={detail.pix.payload}
+                        aria-label="Pix copia e cola"
+                        onFocus={(event) => event.currentTarget.select()}
+                        className="h-9 min-w-0 flex-1 rounded-lg border border-cream-300 bg-white px-2.5 font-mono text-[11px] text-ink-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void copyText(detail.pix!.payload, 'Pix copia e cola copiado para a área de transferência.')}
+                        title="Copiar Pix copia e cola"
+                        aria-label="Copiar Pix copia e cola"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-cream-300 bg-white text-ink-500 transition-colors hover:bg-cream-50 hover:text-ink-900"
+                      >
+                        <Copy className="h-4 w-4" />
+                      </button>
                     </div>
-                    {checkout.publicUrl ? (
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          readOnly
-                          value={checkout.publicUrl}
-                          aria-label="Link público de pagamento"
-                          onFocus={(event) => event.currentTarget.select()}
-                          className="h-9 min-w-0 flex-1 rounded-lg border border-cream-300 bg-white px-2.5 text-xs text-ink-700"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void copyLink(checkout.publicUrl!)}
-                          title="Copiar link público"
-                          aria-label="Copiar link público"
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-cream-300 bg-white text-ink-500 transition-colors hover:bg-cream-50 hover:text-ink-900"
-                        >
-                          <Copy className="h-4 w-4" />
-                        </button>
-                      </div>
-                    ) : null}
-                    {checkout.checkoutUrl ? (
-                      <div className="flex flex-wrap gap-2">
-                        <a
-                          href={checkout.checkoutUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink-900 px-3 text-xs font-semibold text-cream-50 transition-colors hover:bg-ink-800"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" /> Abrir checkout
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => void copyLink(checkout.checkoutUrl!)}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cream-300 bg-white px-3 text-xs font-semibold text-ink-700 transition-colors hover:bg-cream-50"
-                        >
-                          <Link2 className="h-3.5 w-3.5" /> Copiar checkout
-                        </button>
-                      </div>
-                    ) : null}
                   </div>
-                ) : null}
-
-                <Button
-                  variant={checkout ? 'secondary' : 'primary'}
-                  size="sm"
-                  icon={checkout ? RefreshCw : CreditCard}
-                  className="mt-3 w-full"
-                  loading={checkoutMutation.isPending}
-                  onClick={() => checkoutMutation.mutate()}
-                >
-                  {checkout ? 'Gerar novo link' : 'Gerar link Pix ou cartão'}
-                </Button>
+                ) : (
+                  <p className="mt-3 rounded-xl border border-warn-600/20 bg-warn-50 px-3 py-2.5 text-xs leading-relaxed text-warn-700">
+                    {detail.pixConfigured ? (
+                      'Não foi possível gerar o QR Code Pix para esta mensalidade.'
+                    ) : isAdmin ? (
+                      <>
+                        A chave Pix da academia ainda não foi configurada.{' '}
+                        <Link to="/configuracoes?secao=cobranca" onClick={() => onOpenChange(false)} className="font-semibold underline underline-offset-2">
+                          Configurar em Cobrança
+                        </Link>
+                        .
+                      </>
+                    ) : (
+                      'A chave Pix da academia ainda não foi configurada. Peça ao administrador para cadastrá-la em Configurações → Cobrança.'
+                    )}
+                  </p>
+                )}
               </section>
 
               {/* Pagamento presencial */}
@@ -323,14 +284,23 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
                   <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-success-50 text-success-700">
                     <Wallet className="h-4 w-4" />
                   </span>
-                  <h3 className="font-display text-lg font-semibold tracking-wide text-ink-900">Pagamento presencial</h3>
+                  <h3 className="font-display text-lg font-semibold tracking-wide text-ink-900">Registrar pagamento</h3>
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-ink-400">
-                  Registre o recebimento em dinheiro, transferência ou cartão na recepção. A mensalidade é quitada na hora.
+                  Registre o recebimento em dinheiro, Pix, cartão ou transferência. A mensalidade é quitada na hora.
                 </p>
 
                 {!payFormOpen ? (
-                  <Button variant="dark" size="sm" icon={Wallet} className="mt-3 w-full" onClick={() => setPayFormOpen(true)}>
+                  <Button
+                    variant="dark"
+                    size="sm"
+                    icon={Wallet}
+                    className="mt-3 w-full"
+                    onClick={() => {
+                      setPayFormOpen(true);
+                      setMethodError(null);
+                    }}
+                  >
                     Registrar pagamento
                   </Button>
                 ) : (
@@ -338,11 +308,27 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
                     className="mt-3 space-y-3"
                     onSubmit={(event) => {
                       event.preventDefault();
-                      payMutation.mutate();
+                      if (!method) {
+                        setMethodError('Selecione a forma de pagamento.');
+                        return;
+                      }
+                      payMutation.mutate(method);
                     }}
                   >
-                    <Field label="Forma de pagamento" htmlFor="pay-method" required>
-                      <Select id="pay-method" value={method} onChange={(event) => setMethod(event.target.value as PaymentMethod)} disabled={payMutation.isPending}>
+                    <Field label="Forma de pagamento" htmlFor="pay-method" required error={methodError}>
+                      <Select
+                        id="pay-method"
+                        value={method}
+                        onChange={(event) => {
+                          setMethod(event.target.value as PaymentMethod | '');
+                          setMethodError(null);
+                        }}
+                        disabled={payMutation.isPending}
+                        aria-invalid={methodError ? true : undefined}
+                      >
+                        <option value="" disabled>
+                          Selecione…
+                        </option>
                         {MANUAL_PAYMENT_METHODS.map((option) => (
                           <option key={option.value} value={option.value}>
                             {option.label}
@@ -370,7 +356,17 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
                       />
                     </Field>
                     <div className="flex gap-2">
-                      <Button type="button" variant="secondary" size="sm" className="flex-1" onClick={() => setPayFormOpen(false)} disabled={payMutation.isPending}>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="flex-1"
+                        onClick={() => {
+                          setPayFormOpen(false);
+                          setMethodError(null);
+                        }}
+                        disabled={payMutation.isPending}
+                      >
                         Cancelar
                       </Button>
                       <Button type="submit" size="sm" className="flex-1" loading={payMutation.isPending}>
@@ -390,7 +386,7 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
                   <h3 className="font-display text-lg font-semibold tracking-wide text-ink-900">Lembrete no WhatsApp</h3>
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-ink-400">
-                  Envia o template oficial com o nome do aluno, mês de referência, vencimento e o link de pagamento.
+                  Envia o template oficial com o QR Code Pix no cabeçalho e o nome do aluno, mês de referência, vencimento e valor.
                 </p>
                 <div className="mt-3 space-y-1.5 rounded-xl bg-cream-50 px-3 py-2.5 text-xs text-ink-500">
                   <p className="flex items-center justify-between gap-2">
@@ -410,6 +406,12 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
                   <p className="mt-3 flex items-start gap-2 rounded-xl border border-warn-600/20 bg-warn-50 px-3 py-2 text-xs leading-relaxed text-warn-700">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     O aluno não autorizou o recebimento de mensagens pelo WhatsApp. Edite o cadastro para registrar o opt-in.
+                  </p>
+                ) : null}
+                {detail.whatsAppOptIn && !detail.pixConfigured ? (
+                  <p className="mt-3 flex items-start gap-2 rounded-xl border border-warn-600/20 bg-warn-50 px-3 py-2 text-xs leading-relaxed text-warn-700">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    Configure a chave Pix em Configurações → Cobrança para enviar cobranças com o QR Code.
                   </p>
                 ) : null}
                 <Button
@@ -437,7 +439,7 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
                   <p className="font-semibold text-success-700">Mensalidade paga</p>
                   <p className="mt-0.5 text-xs leading-relaxed text-success-700/80">
                     {detail.confirmedPayment
-                      ? `${paymentMethodLabel(detail.confirmedPayment.method)} · ${detail.confirmedPayment.source === 'Online' ? 'Online' : 'Presencial'} · ${formatDateTime(detail.confirmedPayment.paidAt)} · ${formatCurrency(detail.confirmedPayment.amount)}`
+                      ? `${paymentMethodLabel(detail.confirmedPayment.method)} · ${formatDateTime(detail.confirmedPayment.paidAt)} · ${formatCurrency(detail.confirmedPayment.amount)}`
                       : detail.paidAt
                         ? formatDateTime(detail.paidAt)
                         : 'Pagamento confirmado.'}
@@ -445,8 +447,8 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
                 </div>
               </div>
               {isAdmin && detail.confirmedPayment ? (
-                <Button variant="dangerOutline" size="sm" icon={RotateCcw} onClick={() => setRefundTarget(detail.confirmedPayment)}>
-                  Estornar pagamento
+                <Button variant="dangerOutline" size="sm" icon={RotateCcw} onClick={() => setUndoTarget(detail.confirmedPayment)}>
+                  Desfazer pagamento
                 </Button>
               ) : null}
             </div>
@@ -471,7 +473,7 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
               <div>
                 <p className="text-sm font-semibold text-ink-800">Cancelar mensalidade</p>
                 <p className="mt-0.5 text-xs leading-relaxed text-ink-500">
-                  Use em caso de erro de cobrança ou acordo administrativo. A ação encerra checkouts pendentes e lembretes na fila.
+                  Use em caso de erro de cobrança ou acordo administrativo. A ação cancela os lembretes na fila.
                 </p>
               </div>
               <Button variant="dangerOutline" size="sm" icon={Ban} onClick={() => setCancelOpen(true)}>
@@ -487,69 +489,35 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
             </h3>
             {detail.payments.length === 0 ? (
               <p className="rounded-2xl border border-dashed border-cream-300 px-4 py-5 text-center text-xs text-ink-400">
-                Nenhuma tentativa de pagamento registrada para esta mensalidade.
+                Nenhum pagamento registrado para esta mensalidade.
               </p>
             ) : (
               <ul className="divide-y divide-cream-200 rounded-2xl border border-cream-200">
-                {detail.payments.map((payment) => {
-                  const syncing = syncMutation.isPending && syncMutation.variables === payment.id;
-                  return (
-                    <li key={payment.id} className="px-4 py-3">
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-sm font-semibold text-ink-900">{formatCurrency(payment.amount)}</p>
-                            <Badge tone={paymentStatusTone(payment.status)}>{PAYMENT_STATUS_LABELS[payment.status] ?? payment.status}</Badge>
-                            <span className="text-xs text-ink-500">
-                              {paymentMethodLabel(payment.method)} · {payment.source === 'Online' ? 'Online' : 'Presencial'}
-                              {payment.provider ? ` · ${payment.provider}` : ''}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-[11.5px] text-ink-400">
-                            Criado em {formatDateTime(payment.createdAt)}
-                            {payment.paidAt ? ` · pago em ${formatDateTime(payment.paidAt)}` : ''}
-                            {payment.expiresAt && payment.status === 'Pending' ? ` · expira em ${formatDateTime(payment.expiresAt)}` : ''}
-                          </p>
-                          {payment.providerPaymentId ? (
-                            <p className="mt-0.5 text-[11px] text-ink-400">ID no provedor: {payment.providerPaymentId}</p>
-                          ) : null}
-                          {payment.notes ? <p className="mt-1 text-xs text-ink-500">{payment.notes}</p> : null}
+                {detail.payments.map((payment) => (
+                  <li key={payment.id} className="px-4 py-3">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-semibold text-ink-900">{formatCurrency(payment.amount)}</p>
+                          <Badge tone={paymentStatusTone(payment.status)}>{PAYMENT_STATUS_LABELS[payment.status] ?? payment.status}</Badge>
+                          <span className="text-xs text-ink-500">{paymentMethodLabel(payment.method)}</span>
                         </div>
-                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                          {payment.status === 'Pending' && payment.source === 'Online' ? (
-                            <>
-                              {(payment.publicUrl ?? payment.checkoutUrl) ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void copyLink((payment.publicUrl ?? payment.checkoutUrl) ?? '')}
-                                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cream-300 bg-white px-2.5 text-xs font-semibold text-ink-700 transition-colors hover:bg-cream-50"
-                                  title="Copiar link de pagamento"
-                                >
-                                  <Copy className="h-3.5 w-3.5" /> Copiar link
-                                </button>
-                              ) : null}
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                icon={RefreshCw}
-                                loading={syncing}
-                                disabled={syncMutation.isPending}
-                                onClick={() => syncMutation.mutate(payment.id)}
-                              >
-                                Sincronizar
-                              </Button>
-                            </>
-                          ) : null}
-                          {payment.status === 'Confirmed' && isAdmin ? (
-                            <Button variant="dangerOutline" size="sm" icon={RotateCcw} onClick={() => setRefundTarget(payment)}>
-                              Estornar
-                            </Button>
-                          ) : null}
-                        </div>
+                        <p className="mt-1 text-[11.5px] text-ink-400">
+                          Criado em {formatDateTime(payment.createdAt)}
+                          {payment.paidAt ? ` · pago em ${formatDateTime(payment.paidAt)}` : ''}
+                        </p>
+                        {payment.notes ? <p className="mt-1 text-xs text-ink-500">{payment.notes}</p> : null}
                       </div>
-                    </li>
-                  );
-                })}
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {payment.status === 'Confirmed' && isAdmin ? (
+                          <Button variant="dangerOutline" size="sm" icon={RotateCcw} onClick={() => setUndoTarget(payment)}>
+                            Desfazer
+                          </Button>
+                        ) : null}
+                      </div>
+                    </div>
+                  </li>
+                ))}
               </ul>
             )}
           </section>
@@ -602,7 +570,7 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
 
           {!isAdmin && isPayable ? (
             <p className="text-[11px] leading-relaxed text-ink-400">
-              Cancelamento de mensalidade e estorno de pagamentos são ações exclusivas do perfil Administrador.
+              Cancelamento de mensalidade e desfazer pagamentos são ações exclusivas do perfil Administrador.
             </p>
           ) : null}
         </div>
@@ -616,7 +584,7 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
         title="Cancelar mensalidade"
         description={
           detail
-            ? `Cancelar a mensalidade de ${detail.studentName} referente a ${formatReferenceMonth(detail.referenceMonth)}? Checkouts pendentes e lembretes na fila serão cancelados. Esta ação não pode ser desfeita.`
+            ? `Cancelar a mensalidade de ${detail.studentName} referente a ${formatReferenceMonth(detail.referenceMonth)}? Lembretes na fila serão cancelados. Esta ação não pode ser desfeita.`
             : ''
         }
         confirmLabel="Cancelar mensalidade"
@@ -626,22 +594,22 @@ function InvoiceDetailModalContent({ invoiceId, onOpenChange }: { invoiceId: str
       />
 
       <ConfirmDialog
-        open={refundTarget !== null}
+        open={undoTarget !== null}
         onOpenChange={(value) => {
-          if (!refundMutation.isPending) setRefundTarget(value ? refundTarget : null);
+          if (!undoMutation.isPending) setUndoTarget(value ? undoTarget : null);
         }}
-        title="Estornar pagamento"
+        title="Desfazer pagamento"
         description={
-          refundTarget
-            ? `Estornar ${formatCurrency(refundTarget.amount)} referente ao pagamento de ${detail?.studentName ?? 'aluno'}? A mensalidade voltará a ficar pendente${refundTarget.source === 'Online' ? ' e o estorno será solicitado ao Asaas' : ''}.`
+          undoTarget
+            ? `Desfazer ${formatCurrency(undoTarget.amount)} referente ao pagamento de ${detail?.studentName ?? 'aluno'}? A mensalidade voltará a ficar pendente e o pagamento será marcado como desfeito.`
             : ''
         }
-        confirmLabel="Estornar pagamento"
+        confirmLabel="Desfazer pagamento"
         cancelLabel="Manter pagamento"
         tone="danger"
-        loading={refundMutation.isPending}
+        loading={undoMutation.isPending}
         onConfirm={() => {
-          if (refundTarget) refundMutation.mutate(refundTarget.id);
+          if (undoTarget) undoMutation.mutate(undoTarget.id);
         }}
       />
     </Modal>

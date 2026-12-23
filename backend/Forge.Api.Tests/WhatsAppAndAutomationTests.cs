@@ -1,6 +1,8 @@
 using System.Net;
+using System.Text.Json;
 using Forge.Api.Data;
 using Forge.Api.Domain;
+using Forge.Api.Integrations.WhatsApp;
 using Forge.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,8 +23,15 @@ public sealed class WhatsAppAndAutomationTests
         sendWeekdaysOnly = true,
     };
 
+    private static void AssertPixQrHeader(WhatsAppTemplateMessage sent)
+    {
+        Assert.NotNull(sent.HeaderImagePng);
+        Assert.True(sent.HeaderImagePng!.Length > 100);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, sent.HeaderImagePng[..8]);
+    }
+
     [Fact]
-    public async Task Automatic_reminder_flow_queues_sends_and_tracks_meta_statuses()
+    public async Task Automatic_reminder_flow_sends_pix_qr_template_and_tracks_meta_statuses()
     {
         using var factory = new ForgeApiFactory();
         var admin = await new ForgeClient(factory).LoginAdminAsync();
@@ -42,7 +51,9 @@ public sealed class WhatsAppAndAutomationTests
         var settings = await admin.JsonAsync(settingsResponse);
         Assert.False(settings.GetProperty("enabled").GetBoolean());
         Assert.True(settings.GetProperty("integrationConfigured").GetBoolean());
-        Assert.True(settings.GetProperty("paymentsConfigured").GetBoolean());
+        Assert.False(settings.GetProperty("pixConfigured").GetBoolean());
+        Assert.False(settings.TryGetProperty("paymentsConfigured", out _));
+        Assert.False(settings.TryGetProperty("publicPaymentBaseUrl", out _));
         Assert.False(settings.TryGetProperty("webhookUrl", out _));
         Assert.False(settings.TryGetProperty("apiVersion", out _));
         Assert.False(settings.TryGetProperty("phoneNumberIdConfigured", out _));
@@ -64,8 +75,24 @@ public sealed class WhatsAppAndAutomationTests
         var updatedJson = await admin.JsonAsync(updated);
         Assert.True(updatedJson.GetProperty("enabled").GetBoolean());
         Assert.Equal(3, updatedJson.GetProperty("reminderDays").GetArrayLength());
+        Assert.False(updatedJson.GetProperty("pixConfigured").GetBoolean());
 
-        // Queue automatic reminders (deduplicated) and create checkout
+        // Without Pix configured, neither automatic nor manual charges are allowed.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var whatsAppService = scope.ServiceProvider.GetRequiredService<WhatsAppService>();
+            Assert.Equal(0, await whatsAppService.EnqueueAutomaticRemindersAsync());
+        }
+
+        var withoutPix = await admin.PostAsync($"/api/invoices/{invoiceId}/whatsapp-reminder");
+        await ForgeClient.AssertStatusAsync(withoutPix, HttpStatusCode.BadRequest, "manual reminder without pix");
+        Assert.Contains("pix", (await withoutPix.Content.ReadAsStringAsync()).ToLowerInvariant());
+
+        await TestData.ConfigurePixAsync(admin);
+        var configuredSettings = await admin.JsonAsync(await admin.GetAsync("/api/settings/whatsapp"));
+        Assert.True(configuredSettings.GetProperty("pixConfigured").GetBoolean());
+
+        // Queue automatic reminders (deduplicated); no payment gateway or online payment is created.
         int queued;
         using (var scope = factory.Services.CreateScope())
         {
@@ -87,16 +114,11 @@ public sealed class WhatsAppAndAutomationTests
             Assert.Contains(":5:mensalidade_vencida", message.DedupeKey);
             messageId = message.Id;
 
-            var payment = await db.Payments.SingleAsync(p => p.InvoiceId == invoiceId);
-            Assert.Equal(PaymentStatus.Pending, payment.Status);
-            Assert.Equal(PaymentSource.Online, payment.Source);
-            Assert.Equal("chk_test_001", payment.ProviderCheckoutId);
-            Assert.False(string.IsNullOrWhiteSpace(payment.PublicToken));
+            Assert.Equal(0, await db.Payments.CountAsync());
         }
 
-        // Process the outbox queue
+        // Process the outbox queue and send the template with the Pix QR Code as image header.
         int sent;
-        string publicToken;
         using (var scope = factory.Services.CreateScope())
         {
             var whatsApp = scope.ServiceProvider.GetRequiredService<WhatsAppService>();
@@ -108,9 +130,7 @@ public sealed class WhatsAppAndAutomationTests
             Assert.Equal("wamid.test.1", message.ProviderMessageId);
             Assert.Equal(1, message.AttemptCount);
             Assert.Null(message.ErrorMessage);
-
-            var payment = await db.Payments.SingleAsync(p => p.InvoiceId == invoiceId);
-            publicToken = payment.PublicToken!;
+            Assert.Equal(0, await db.Payments.CountAsync());
         }
 
         Assert.Equal(1, sent);
@@ -118,16 +138,14 @@ public sealed class WhatsAppAndAutomationTests
         Assert.Equal("+5511987650101", sentMessage.ToPhone);
         Assert.Equal("mensalidade_vencida", sentMessage.TemplateName);
         Assert.Equal("pt_BR", sentMessage.LanguageCode);
-        Assert.Equal(new[] { "Ana", "06/2026", "05/06/2026" }, sentMessage.BodyParameters);
-        Assert.Equal(publicToken, sentMessage.ButtonUrlParameter);
+        Assert.Equal(new[] { "Ana", "06/2026", "05/06/2026", "R$ 129,90" }, sentMessage.BodyParameters);
+        AssertPixQrHeader(sentMessage);
 
-        // The URL button parameter resolves to the hosted checkout
-        var anonymous = new ForgeClient(factory);
-        var payRedirect = await anonymous.GetAsync($"/api/public/pay/{publicToken}");
-        await ForgeClient.AssertStatusAsync(payRedirect, HttpStatusCode.Found, "public payment link from reminder");
-        Assert.Equal("https://sandbox.asaas.com/checkout/chk_test_001", payRedirect.Headers.Location?.ToString());
+        // The invoice remains open until the gym confirms an in-person payment.
+        Assert.Equal("Overdue", (await TestData.GetInvoiceAsync(admin, invoiceId)).GetProperty("status").GetString());
 
         // Meta webhook verification handshake
+        var anonymous = new ForgeClient(factory);
         var handshake = await anonymous.GetAsync($"/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token={ForgeApiFactory.WhatsAppVerifyToken}&hub.challenge=desafio123");
         await ForgeClient.AssertStatusAsync(handshake, HttpStatusCode.OK, "meta verify handshake");
         Assert.Equal("desafio123", await handshake.Content.ReadAsStringAsync());
@@ -168,23 +186,28 @@ public sealed class WhatsAppAndAutomationTests
             Assert.NotNull(message.ReadAt);
         }
 
-        // Manual reminder via API (queued, then sent, then failed status with error details)
+        // Manual reminder via API sends immediately through Meta with the same template and a fresh QR Code.
         var manual = await admin.PostAsync($"/api/invoices/{invoiceId}/whatsapp-reminder");
         await ForgeClient.AssertStatusAsync(manual, HttpStatusCode.OK, "manual reminder");
-        var manualId = (await admin.JsonAsync(manual)).GetProperty("messageId").GetGuid();
+        var manualJson = await admin.JsonAsync(manual);
+        Assert.Equal("Sent", manualJson.GetProperty("status").GetString());
+        Assert.Equal("Cobrança enviada pelo WhatsApp.", manualJson.GetProperty("message").GetString());
+        var manualId = manualJson.GetProperty("messageId").GetGuid();
+        Assert.NotEqual(JsonValueKind.Null, manualJson.GetProperty("sentAt").ValueKind);
+
         using (var scope = factory.Services.CreateScope())
         {
-            var whatsApp = scope.ServiceProvider.GetRequiredService<WhatsAppService>();
-            Assert.Equal(1, await whatsApp.ProcessQueueAsync());
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var message = await db.WhatsAppMessages.SingleAsync(m => m.Id == manualId);
             Assert.Equal(WhatsAppTrigger.Manual, message.Trigger);
             Assert.Equal(WhatsAppMessageStatus.Sent, message.Status);
             Assert.Equal("wamid.test.2", message.ProviderMessageId);
+            Assert.Equal(0, await db.Payments.CountAsync());
         }
 
         Assert.Equal(2, factory.WhatsApp.Sent.Count);
-        Assert.Equal(publicToken, factory.WhatsApp.Sent[1].ButtonUrlParameter);
+        AssertPixQrHeader(factory.WhatsApp.Sent[1]);
+        Assert.Equal(new[] { "Ana", "06/2026", "05/06/2026", "R$ 129,90" }, factory.WhatsApp.Sent[1].BodyParameters);
 
         var failedBody = """
         {"object":"whatsapp_business_account","entry":[{"id":"WABA_TEST","changes":[{"field":"messages","value":{"messaging_product":"whatsapp","statuses":[{"id":"wamid.test.2","status":"failed","timestamp":"1781092900","errors":[{"code":131026,"title":"Message undeliverable","message":"Receiver unable to receive","error_data":{"details":"User has not opted in"}}]}]}}]}]}
@@ -201,14 +224,21 @@ public sealed class WhatsAppAndAutomationTests
         }
 
         // Paying the invoice cancels any queued reminder (terminal messages keep their history) and blocks new manual reminders
-        var secondManual = await admin.PostAsync($"/api/invoices/{invoiceId}/whatsapp-reminder");
-        await ForgeClient.AssertSuccessAsync(secondManual, "queue second manual reminder");
-        var secondManualId = (await admin.JsonAsync(secondManual)).GetProperty("messageId").GetGuid();
+        Guid queuedMessageId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var whatsApp = scope.ServiceProvider.GetRequiredService<WhatsAppService>();
+            var entity = await db.Invoices.Include(i => i.Student).SingleAsync(i => i.Id == invoiceId);
+            var queuedMessage = await whatsApp.QueueManualReminderAsync(entity, entity.Student, null);
+            queuedMessageId = queuedMessage.Id;
+        }
+
         await ForgeClient.AssertSuccessAsync(await admin.PostAsync($"/api/invoices/{invoiceId}/pay", new { method = "Cash", paidDate = "2026-06-10", notes = (string?)null }), "pay invoice");
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var queuedMessage = await db.WhatsAppMessages.SingleAsync(m => m.Id == secondManualId);
+            var queuedMessage = await db.WhatsAppMessages.SingleAsync(m => m.Id == queuedMessageId);
             Assert.Equal(WhatsAppMessageStatus.Cancelled, queuedMessage.Status);
             Assert.NotNull(queuedMessage.CancelledAt);
 
@@ -235,6 +265,7 @@ public sealed class WhatsAppAndAutomationTests
         var admin = await new ForgeClient(factory).LoginAdminAsync();
         var planId = await TestData.PlanIdAsync(admin);
         var jiuJitsu = await TestData.ModalityIdAsync(admin, "Jiu-Jitsu");
+        await TestData.ConfigurePixAsync(admin);
 
         // Ana is due on the 5th (5 days overdue on Jun 10); Bruno on the 6th (4 days overdue on Jun 10, 5 on Jun 11)
         var student = await TestData.CreateStudentAsync(admin, "Ana Clara Souza", "+5511987650101", "ana@forge.test", planId, jiuJitsu, 5, true);
@@ -269,6 +300,7 @@ public sealed class WhatsAppAndAutomationTests
         }
 
         Assert.Single(factory.WhatsApp.Sent);
+        AssertPixQrHeader(factory.WhatsApp.Sent[0]);
 
         // Thursday 12:00: Ana (6 days overdue) gets her second and last reminder; Bruno (5 days overdue) gets his first
         factory.Clock.SetLocal(2026, 6, 11, 12, 0);
@@ -298,6 +330,7 @@ public sealed class WhatsAppAndAutomationTests
         }
 
         Assert.Equal(4, factory.WhatsApp.Sent.Count);
+        Assert.All(factory.WhatsApp.Sent, AssertPixQrHeader);
 
         // Weekend is blocked by SendWeekdaysOnly even inside working hours
         factory.Clock.SetLocal(2026, 6, 13, 12, 0);
@@ -319,10 +352,23 @@ public sealed class WhatsAppAndAutomationTests
         Assert.Contains("não está configurada", (await unconfigured.Content.ReadAsStringAsync()).ToLowerInvariant());
         factory.WhatsApp.IsConfigured = true;
 
-        // Manual reminder for Ana is queued (manual ignores send window and cap), then cancelled by inbound "SAIR"
+        // Manual reminder for Ana ignores send window and cap and is sent immediately.
         var manual = await admin.PostAsync($"/api/invoices/{invoiceId}/whatsapp-reminder");
         await ForgeClient.AssertStatusAsync(manual, HttpStatusCode.OK, "manual reminder before opt-out");
-        var manualId = (await admin.JsonAsync(manual)).GetProperty("messageId").GetGuid();
+        var manualJson = await admin.JsonAsync(manual);
+        Assert.Equal("Sent", manualJson.GetProperty("status").GetString());
+        Assert.Equal(5, factory.WhatsApp.Sent.Count);
+
+        // A queued manual message is cancelled by inbound "SAIR"
+        Guid queuedId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var whatsApp = scope.ServiceProvider.GetRequiredService<WhatsAppService>();
+            var entity = await db.Invoices.Include(i => i.Student).SingleAsync(i => i.Id == invoiceId);
+            var queued = await whatsApp.QueueManualReminderAsync(entity, entity.Student, null);
+            queuedId = queued.Id;
+        }
 
         var webhookClient = new ForgeClient(factory);
         var inboundOptOut = TestData.MetaInboundPayload("5511987650101", "SAIR");
@@ -334,7 +380,7 @@ public sealed class WhatsAppAndAutomationTests
             var ana = await db.Students.SingleAsync(s => s.Id == student.GetProperty("id").GetGuid());
             Assert.False(ana.WhatsAppOptIn);
             Assert.NotNull(ana.WhatsAppOptOutAt);
-            var cancelled = await db.WhatsAppMessages.SingleAsync(m => m.Id == manualId);
+            var cancelled = await db.WhatsAppMessages.SingleAsync(m => m.Id == queuedId);
             Assert.Equal(WhatsAppMessageStatus.Cancelled, cancelled.Status);
             Assert.NotNull(cancelled.CancelledAt);
             Assert.Contains("opt-out", cancelled.ErrorMessage);
@@ -368,7 +414,7 @@ public sealed class WhatsAppAndAutomationTests
     }
 
     [Fact]
-    public async Task Send_window_respects_hours_and_weekdays()
+    public async Task Send_window_respects_hours_and_weekdays_and_manual_send_retries_after_failure()
     {
         using var factory = new ForgeApiFactory();
         var admin = await new ForgeClient(factory).LoginAdminAsync();
@@ -397,22 +443,177 @@ public sealed class WhatsAppAndAutomationTests
         factory.Clock.SetLocal(2026, 6, 14, 17, 59); // Sunday
         Assert.True(whatsApp.IsWithinSendWindow(settings));
 
-        // Manual reminder sent outside the window is still processed
+        // Manual reminder sent outside the window is still processed and sent immediately.
         settings.SendWeekdaysOnly = true;
         await scope.ServiceProvider.GetRequiredService<AppDbContext>().SaveChangesAsync();
         factory.Clock.SetLocal(2026, 6, 10, 12, 0);
+        await TestData.ConfigurePixAsync(admin);
         var planId = await TestData.PlanIdAsync(admin);
         var jiuJitsu = await TestData.ModalityIdAsync(admin, "Jiu-Jitsu");
         var student = await TestData.CreateStudentAsync(admin, "Aluno Noturno", "+5511987650199", "noturno@forge.test", planId, jiuJitsu, 5, true);
         await TestData.GenerateInvoicesAsync(admin, "2026-06");
         var invoice = await TestData.FindInvoiceAsync(admin, student.GetProperty("id").GetGuid());
+        var invoiceId = invoice.GetProperty("id").GetGuid();
         factory.Clock.SetLocal(2026, 6, 13, 22, 0); // Saturday night
-        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/invoices/{invoice.GetProperty("id").GetGuid()}/whatsapp-reminder"), HttpStatusCode.OK, "manual reminder outside window");
+
+        var manual = await admin.PostAsync($"/api/invoices/{invoiceId}/whatsapp-reminder");
+        await ForgeClient.AssertStatusAsync(manual, HttpStatusCode.OK, "manual reminder outside window");
+        var manualJson = await admin.JsonAsync(manual);
+        Assert.Equal("Sent", manualJson.GetProperty("status").GetString());
+        var sent = Assert.Single(factory.WhatsApp.Sent);
+        AssertPixQrHeader(sent);
+        Assert.Equal(new[] { "Aluno", "06/2026", "05/06/2026", "R$ 129,90" }, sent.BodyParameters);
+
+        // If Meta is temporarily unavailable the manual message stays queued with a retry time.
+        factory.WhatsApp.SendException = new WhatsAppGatewayException("Meta indisponível");
+        var failedAttempt = await admin.PostAsync($"/api/invoices/{invoiceId}/whatsapp-reminder");
+        await ForgeClient.AssertStatusAsync(failedAttempt, HttpStatusCode.OK, "manual reminder with temporary failure");
+        var failedJson = await admin.JsonAsync(failedAttempt);
+        Assert.Equal("Queued", failedJson.GetProperty("status").GetString());
+        var retryMessageId = failedJson.GetProperty("messageId").GetGuid();
+        using (var innerScope = factory.Services.CreateScope())
+        {
+            var db = innerScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var retryMessage = await db.WhatsAppMessages.AsNoTracking().SingleAsync(m => m.Id == retryMessageId);
+            Assert.Equal(WhatsAppMessageStatus.Queued, retryMessage.Status);
+            Assert.Equal(1, retryMessage.AttemptCount);
+            Assert.Contains("Meta indisponível", retryMessage.ErrorMessage);
+            Assert.NotNull(retryMessage.NextAttemptAt);
+        }
+
+        factory.WhatsApp.SendException = null;
+        factory.Clock.SetLocal(2026, 6, 13, 22, 5);
         using (var innerScope = factory.Services.CreateScope())
         {
             Assert.Equal(1, await innerScope.ServiceProvider.GetRequiredService<WhatsAppService>().ProcessQueueAsync());
         }
 
-        Assert.Single(factory.WhatsApp.Sent);
+        Assert.Equal(2, factory.WhatsApp.Sent.Count);
+    }
+
+    [Fact]
+    public async Task Student_whatsapp_charge_sends_oldest_pending_invoice_and_validates_student()
+    {
+        using var factory = new ForgeApiFactory();
+        var admin = await new ForgeClient(factory).LoginAdminAsync();
+        await TestData.ConfigurePixAsync(admin);
+        var planId = await TestData.PlanIdAsync(admin);
+        var jiuJitsu = await TestData.ModalityIdAsync(admin, "Jiu-Jitsu");
+
+        var student = await TestData.CreateStudentAsync(admin, "Ana Clara Souza", "+5511987650101", "ana@forge.test", planId, jiuJitsu, 10, true);
+        var studentId = student.GetProperty("id").GetGuid();
+        await TestData.GenerateInvoicesAsync(admin, "2026-05");
+        await TestData.GenerateInvoicesAsync(admin, "2026-06");
+        var mayInvoice = await TestData.FindInvoiceAsync(admin, studentId, "2026-05");
+        var juneInvoice = await TestData.FindInvoiceAsync(admin, studentId, "2026-06");
+
+        var anonymous = new ForgeClient(factory);
+        await ForgeClient.AssertStatusAsync(await anonymous.PostAsync($"/api/students/{studentId}/whatsapp-charge"), HttpStatusCode.Unauthorized, "anonymous whatsapp charge");
+
+        var first = await admin.PostAsync($"/api/students/{studentId}/whatsapp-charge");
+        await ForgeClient.AssertStatusAsync(first, HttpStatusCode.OK, "student whatsapp charge");
+        var firstJson = await admin.JsonAsync(first);
+        Assert.Equal("Sent", firstJson.GetProperty("status").GetString());
+        Assert.Equal("Cobrança enviada pelo WhatsApp.", firstJson.GetProperty("message").GetString());
+        Assert.Equal(mayInvoice.GetProperty("id").GetGuid(), firstJson.GetProperty("invoiceId").GetGuid());
+        Assert.Equal("2026-05", firstJson.GetProperty("referenceMonth").GetString());
+        Assert.Equal(129.90m, firstJson.GetProperty("amount").GetDecimal());
+        Assert.NotEqual(JsonValueKind.Null, firstJson.GetProperty("sentAt").ValueKind);
+
+        var sentMessage = Assert.Single(factory.WhatsApp.Sent);
+        Assert.Equal("+5511987650101", sentMessage.ToPhone);
+        Assert.Equal(new[] { "Ana", "05/2026", "10/05/2026", "R$ 129,90" }, sentMessage.BodyParameters);
+        AssertPixQrHeader(sentMessage);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var adminUser = await db.Users.AsNoTracking().SingleAsync(u => u.Email == ForgeApiFactory.AdminEmail);
+            var message = await db.WhatsAppMessages.AsNoTracking().SingleAsync(m => m.Id == firstJson.GetProperty("messageId").GetGuid());
+            Assert.Equal(WhatsAppTrigger.Manual, message.Trigger);
+            Assert.Equal(studentId, message.StudentId);
+            Assert.Equal(mayInvoice.GetProperty("id").GetGuid(), message.InvoiceId);
+            Assert.Equal(adminUser.Id, message.CreatedByUserId);
+        }
+
+        // While the oldest invoice is still pending, the charge action targets it again.
+        var repeated = await admin.PostAsync($"/api/students/{studentId}/whatsapp-charge");
+        await ForgeClient.AssertStatusAsync(repeated, HttpStatusCode.OK, "repeated student whatsapp charge");
+        var repeatedJson = await admin.JsonAsync(repeated);
+        Assert.Equal(mayInvoice.GetProperty("id").GetGuid(), repeatedJson.GetProperty("invoiceId").GetGuid());
+        Assert.Equal("2026-05", repeatedJson.GetProperty("referenceMonth").GetString());
+        Assert.Equal(2, factory.WhatsApp.Sent.Count);
+
+        // Once the oldest invoice is paid, the next charge picks the next oldest pending invoice.
+        await ForgeClient.AssertSuccessAsync(
+            await admin.PostAsync($"/api/invoices/{mayInvoice.GetProperty("id").GetGuid()}/pay", new { method = "Pix", paidDate = "2026-06-10", notes = (string?)null }),
+            "pay oldest invoice");
+        var second = await admin.PostAsync($"/api/students/{studentId}/whatsapp-charge");
+        await ForgeClient.AssertStatusAsync(second, HttpStatusCode.OK, "second student whatsapp charge");
+        var secondJson = await admin.JsonAsync(second);
+        Assert.Equal(juneInvoice.GetProperty("id").GetGuid(), secondJson.GetProperty("invoiceId").GetGuid());
+        Assert.Equal("2026-06", secondJson.GetProperty("referenceMonth").GetString());
+        Assert.Equal(3, factory.WhatsApp.Sent.Count);
+
+        // No pending invoice left after paying the last one.
+        await ForgeClient.AssertSuccessAsync(
+            await admin.PostAsync($"/api/invoices/{juneInvoice.GetProperty("id").GetGuid()}/pay", new { method = "Pix", paidDate = "2026-06-10", notes = (string?)null }),
+            "pay last invoice");
+        var noneLeft = await admin.PostAsync($"/api/students/{studentId}/whatsapp-charge");
+        await ForgeClient.AssertStatusAsync(noneLeft, HttpStatusCode.BadRequest, "student with no pending invoices");
+        Assert.Contains("não possui mensalidades pendentes", await noneLeft.Content.ReadAsStringAsync());
+
+        // Unknown student.
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync($"/api/students/{Guid.NewGuid()}/whatsapp-charge"), HttpStatusCode.NotFound, "unknown student whatsapp charge");
+
+        // Student without WhatsApp opt-in.
+        var optOutStudent = await TestData.CreateStudentAsync(admin, "Bruno Sem Opt-in", "+5511987650102", "bruno@forge.test", planId, jiuJitsu, 10, false);
+        await TestData.GenerateInvoicesAsync(admin, "2026-07");
+        var optOutBlocked = await admin.PostAsync($"/api/students/{optOutStudent.GetProperty("id").GetGuid()}/whatsapp-charge");
+        await ForgeClient.AssertStatusAsync(optOutBlocked, HttpStatusCode.BadRequest, "student without opt-in");
+        Assert.Contains("não autorizou", (await optOutBlocked.Content.ReadAsStringAsync()).ToLowerInvariant());
+
+        // Inactive student with a pending invoice cannot be charged.
+        var inactiveStudent = await TestData.CreateStudentAsync(admin, "Carla Inativa", "+5511987650103", "carla@forge.test", planId, jiuJitsu, 10, true);
+        await TestData.GenerateInvoicesAsync(admin, "2026-08");
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var entity = await db.Students.SingleAsync(s => s.Id == inactiveStudent.GetProperty("id").GetGuid());
+            entity.Status = StudentStatus.Inactive;
+            await db.SaveChangesAsync();
+        }
+
+        var inactiveBlocked = await admin.PostAsync($"/api/students/{inactiveStudent.GetProperty("id").GetGuid()}/whatsapp-charge");
+        await ForgeClient.AssertStatusAsync(inactiveBlocked, HttpStatusCode.BadRequest, "inactive student whatsapp charge");
+        Assert.Contains("inativos", (await inactiveBlocked.Content.ReadAsStringAsync()).ToLowerInvariant());
+
+        // Reception can also use the manual WhatsApp charge action.
+        const string receptionEmail = "recepcao.cobranca@forge.test";
+        const string receptionPassword = "Recepcao@Forge2026!";
+        await ForgeClient.AssertSuccessAsync(await admin.PostAsync("/api/users", new { fullName = "Recepção Cobrança", email = receptionEmail, password = receptionPassword, role = "Reception" }), "create reception");
+        var reception = await new ForgeClient(factory).LoginReceptionAsync(receptionEmail, receptionPassword);
+        await ForgeClient.AssertSuccessAsync(
+            await reception.PostAsync("/api/auth/change-password", new { currentPassword = receptionPassword, newPassword = "Recepcao@Forge2026!Nova" }),
+            "reception changes initial password");
+
+        var receptionStudent = await TestData.CreateStudentAsync(admin, "Diego Recepção", "+5511987650104", "diego@forge.test", planId, jiuJitsu, 10, true);
+        var receptionStudentId = receptionStudent.GetProperty("id").GetGuid();
+        await TestData.GenerateInvoicesAsync(admin, "2026-09");
+        var receptionInvoice = await TestData.FindInvoiceAsync(admin, receptionStudentId, "2026-09");
+
+        var byReception = await reception.PostAsync($"/api/students/{receptionStudentId}/whatsapp-charge");
+        await ForgeClient.AssertStatusAsync(byReception, HttpStatusCode.OK, "reception whatsapp charge");
+        var byReceptionJson = await reception.JsonAsync(byReception);
+        Assert.Equal(receptionInvoice.GetProperty("id").GetGuid(), byReceptionJson.GetProperty("invoiceId").GetGuid());
+        Assert.Equal("Sent", byReceptionJson.GetProperty("status").GetString());
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var receptionUser = await db.Users.AsNoTracking().SingleAsync(u => u.Email == receptionEmail);
+            var message = await db.WhatsAppMessages.AsNoTracking().SingleAsync(m => m.Id == byReceptionJson.GetProperty("messageId").GetGuid());
+            Assert.Equal(receptionUser.Id, message.CreatedByUserId);
+        }
     }
 }

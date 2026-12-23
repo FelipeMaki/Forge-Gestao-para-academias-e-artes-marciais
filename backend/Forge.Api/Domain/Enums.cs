@@ -35,18 +35,10 @@ public enum PaymentMethod
 {
     Pix = 1,
     CreditCard = 2,
-    Boleto = 3,
     Cash = 4,
     BankTransfer = 5,
-    CardInPerson = 6,
     Other = 7,
-    Online = 8,
-}
-
-public enum PaymentSource
-{
-    Online = 1,
-    Manual = 2,
+    DebitCard = 9,
 }
 
 public enum PaymentStatus

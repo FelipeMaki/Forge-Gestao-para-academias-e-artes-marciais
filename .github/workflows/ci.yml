@@ -130,7 +130,6 @@ jobs:
       E2E_ADMIN_PASSWORD: Forge@2026!CiAdminPassword
       E2E_RECEPTION_EMAIL: recepcao@forge.local
       E2E_RECEPTION_PASSWORD: Forge@2026!CiReceptionPass
-      E2E_ASAAS_WEBHOOK_TOKEN: ci-asaas-webhook-token
       E2E_WHATSAPP_APP_SECRET: ci-whatsapp-app-secret
       CI_POSTGRES_PASSWORD: forge_ci_postgres_2026
     steps:
@@ -162,13 +161,7 @@ jobs:
           TRUSTED_PROXIES=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16,127.0.0.1/8,::1/128
           COOKIE_SECURE=same-as-request
           AUTOMATION_INTERVAL_SECONDS=60
-          PAYMENT_RECONCILE_MINUTES=5
-          PAYMENT_CHECKOUT_EXPIRY_MINUTES=1440
           WHATSAPP_SEND_DELAY_MS=300
-          PAYMENT_PROVIDER=Asaas
-          ASAAS_API_KEY=
-          ASAAS_BASE_URL=https://api-sandbox.asaas.com/v3
-          ASAAS_WEBHOOK_TOKEN=${E2E_ASAAS_WEBHOOK_TOKEN}
           WHATSAPP_PHONE_NUMBER_ID=
           WHATSAPP_ACCESS_TOKEN=
           WHATSAPP_APP_SECRET=${E2E_WHATSAPP_APP_SECRET}
