@@ -75,7 +75,7 @@ export function LoginPage() {
 
           <ul className="mt-10 grid gap-4 sm:grid-cols-2">
             {HIGHLIGHTS.map((item) => (
-              <li key={item.title} className="rounded-2xl border border-white/[0.08] bg-white/[0.04] p-4 backdrop-blur-sm">
+              <li key={item.title} className="rounded-2xl border border-white/[0.08] bg-white/[0.04] p-4">
                 <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-flame-500/15 text-flame-400">
                   <item.icon className="h-[18px] w-[18px]" />
                 </span>

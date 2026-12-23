@@ -152,7 +152,7 @@ export function AppShell() {
 
       <Dialog.Root open={mobileOpen} onOpenChange={setMobileOpen}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-ink-950/60 backdrop-blur-[3px] data-[state=open]:animate-fade-in lg:hidden" />
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-ink-950/60 data-[state=open]:animate-fade-in lg:hidden" />
           <Dialog.Content className="fixed inset-y-0 left-0 z-50 w-[284px] max-w-[86vw] overflow-hidden shadow-lift outline-none data-[state=open]:animate-slide-in-left lg:hidden">
             <Dialog.Title className="sr-only">Menu de navegação</Dialog.Title>
             <Dialog.Description className="sr-only">Navegação principal da Forge</Dialog.Description>
@@ -178,7 +178,7 @@ export function AppShell() {
       </Dialog.Root>
 
       <div className="lg:pl-64">
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-cream-200 bg-cream-50/90 px-4 backdrop-blur lg:hidden">
+        <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-cream-200 bg-cream-50 px-4 lg:hidden">
           <button
             type="button"
             onClick={() => setMobileOpen(true)}

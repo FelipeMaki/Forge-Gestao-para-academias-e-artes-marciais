@@ -339,7 +339,7 @@ export function Modal({ open, onOpenChange, title, description, size = 'md', chi
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-ink-950/60 backdrop-blur-[3px] data-[state=open]:animate-fade-in" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-ink-950/60 data-[state=open]:animate-fade-in" />
         <Dialog.Content
           className={cn(
             'fixed left-1/2 top-1/2 z-50 flex max-h-[92vh] w-[calc(100vw-1.5rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl bg-white shadow-lift outline-none data-[state=open]:animate-scale-in sm:w-[calc(100vw-3rem)]',

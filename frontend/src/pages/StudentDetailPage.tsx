@@ -316,7 +316,6 @@ export function StudentDetailPage() {
         <div className="space-y-6">
           <Card className="overflow-hidden">
             <div className="relative bg-ink-900 bg-grid-dark px-5 py-5 text-cream-50">
-              <div aria-hidden className="pointer-events-none absolute -right-8 -top-12 h-36 w-36 rounded-full bg-flame-500/25 blur-2xl" />
               <div className="relative flex items-center justify-between gap-3">
                 <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-cream-400">Plano atual</p>
                 <CreditCard className="h-5 w-5 text-flame-400" />

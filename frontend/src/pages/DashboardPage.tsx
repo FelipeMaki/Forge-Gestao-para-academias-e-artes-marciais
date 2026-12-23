@@ -75,9 +75,6 @@ function KpiCard({
             : 'h-full transition-shadow hover:shadow-lift'
       }
     >
-      {tone === 'dark' ? (
-        <div aria-hidden className="pointer-events-none absolute -right-10 -top-16 h-44 w-44 rounded-full bg-flame-500/25 blur-2xl" />
-      ) : null}
       <div className="relative p-5">
         <div className="flex items-start justify-between gap-3">
           <p className={`text-[11px] font-bold uppercase tracking-[0.18em] ${tone === 'dark' ? 'text-cream-400' : 'text-ink-400'}`}>{label}</p>

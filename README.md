@@ -271,7 +271,7 @@ alterar as regras de cobrança.
 - A confirmação chega pelo webhook (idempotente, com eventos processados registrados em `ProcessedWebhookEvents`)
   e também por reconciliação periódica (`BillingAutomationWorker`) para checkouts pendentes.
 - A página **Configurações → Pagamentos** mostra o ambiente (Sandbox/Produção), o que já está configurado, a
-  URL do webhook e o passo a passo, sem exibir segredos.
+  URL do webhook e as variáveis de ambiente esperadas, sem exibir segredos.
 
 ---
 

@@ -172,7 +172,7 @@ export function WhatsAppSection() {
   if (!data.paymentsConfigured) missing.push('as credenciais do Asaas para gerar o link de pagamento');
 
   return (
-    <div className="grid gap-6 xl:grid-cols-[1.5fr_1fr]">
+    <div className="space-y-6">
       <Card>
         <CardHeader
           title="Lembretes automáticos"
@@ -394,44 +394,6 @@ export function WhatsAppSection() {
           </div>
         </form>
       </Card>
-
-      <div className="space-y-6">
-        <Card className="relative overflow-hidden border-ink-900 bg-ink-900 bg-grid-dark text-cream-50">
-          <div aria-hidden className="pointer-events-none absolute -right-10 -top-16 h-44 w-44 rounded-full bg-success-500/15 blur-2xl" />
-          <div className="relative p-5">
-            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-flame-400">Passo a passo</p>
-            <h2 className="mt-1 font-display text-2xl font-semibold tracking-wide">Ativar o WhatsApp oficial</h2>
-            <ol className="mt-4 space-y-3 text-xs leading-relaxed text-cream-300">
-              <li className="flex gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-flame-500/20 text-[11px] font-bold text-flame-400">1</span>
-                <span>Crie um app na Meta for Developers, adicione o produto WhatsApp e vincule um número de telefone do WhatsApp Business.</span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-flame-500/20 text-[11px] font-bold text-flame-400">2</span>
-                <span>
-                  Crie o template utilitário <code className="font-mono text-cream-100">mensalidade_vencida</code> com as três variáveis de
-                  corpo e o botão de URL dinâmica, e aguarde a aprovação.
-                </span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-flame-500/20 text-[11px] font-bold text-flame-400">3</span>
-                <span>Gere um token permanente de usuário do sistema e copie o Phone Number ID e o App Secret.</span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-flame-500/20 text-[11px] font-bold text-flame-400">4</span>
-                <span>
-                  Preencha as credenciais da API e a URL pública HTTPS no arquivo de ambiente da API e reinicie os
-                  containers.
-                </span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-flame-500/20 text-[11px] font-bold text-flame-400">5</span>
-                <span>Cadastre a URL do webhook no painel da Meta, teste a conexão e ative a automação acima.</span>
-              </li>
-            </ol>
-          </div>
-        </Card>
-      </div>
     </div>
   );
 }

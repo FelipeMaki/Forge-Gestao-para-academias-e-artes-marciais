@@ -241,54 +241,6 @@ export function PaymentsSection() {
             />
           </ul>
         </Card>
-
-        <Card className="relative overflow-hidden border-ink-900 bg-ink-900 bg-grid-dark text-cream-50">
-          <div aria-hidden className="pointer-events-none absolute -right-10 -top-16 h-44 w-44 rounded-full bg-flame-500/25 blur-2xl" />
-          <div className="relative p-5">
-            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-flame-400">Passo a passo</p>
-            <h2 className="mt-1 font-display text-2xl font-semibold tracking-wide">Ativar o Asaas Checkout</h2>
-            <ol className="mt-4 space-y-3 text-xs leading-relaxed text-cream-300">
-              <li className="flex gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-flame-500/20 text-[11px] font-bold text-flame-400">1</span>
-                <span>
-                  Crie uma conta no Asaas (comece pelo ambiente sandbox em{' '}
-                  <span className="font-mono text-cream-100">sandbox.asaas.com</span>) e gere uma chave de API em Integrações →
-                  Chaves de API.
-                </span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-flame-500/20 text-[11px] font-bold text-flame-400">2</span>
-                <span>
-                  Preencha <code className="font-mono text-cream-100">ASAAS_API_KEY</code>,{' '}
-                  <code className="font-mono text-cream-100">ASAAS_BASE_URL</code> (sandbox ou produção) e{' '}
-                  <code className="font-mono text-cream-100">ASAAS_WEBHOOK_TOKEN</code> no <code className="font-mono text-cream-100">.env</code>.
-                </span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-flame-500/20 text-[11px] font-bold text-flame-400">3</span>
-                <span>
-                  Publique a aplicação em uma URL HTTPS e ajuste <code className="font-mono text-cream-100">PUBLIC_APP_URL</code>, depois
-                  reinicie os containers com <code className="font-mono text-cream-100">docker compose up -d --build</code>.
-                </span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-flame-500/20 text-[11px] font-bold text-flame-400">4</span>
-                <span>Cadastre a URL do webhook e os eventos no painel do Asaas, usando o mesmo token configurado no ambiente.</span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-flame-500/20 text-[11px] font-bold text-flame-400">5</span>
-                <span>
-                  Em Mensalidades, abra uma cobrança em aberto, clique em <strong className="font-semibold text-cream-100">Gerar link Pix ou cartão</strong> e
-                  simule o pagamento no sandbox para validar a confirmação automática.
-                </span>
-              </li>
-            </ol>
-            <p className="mt-4 border-t border-white/[0.08] pt-3.5 text-[11px] leading-relaxed text-cream-400">
-              Documentação oficial: <span className="font-mono text-cream-200">docs.asaas.com</span> · Nenhum dado de cartão passa pelos
-              servidores do Forge: o pagamento acontece no checkout hospedado do Asaas.
-            </p>
-          </div>
-        </Card>
       </div>
     </div>
   );
