@@ -140,6 +140,8 @@ public sealed class AuthAndSecurityTests
         await ForgeClient.AssertStatusAsync(await reception.GetAsync("/api/audit"), HttpStatusCode.Forbidden, "reception audit");
         await ForgeClient.AssertStatusAsync(await reception.PostAsync("/api/plans", new { name = "Plano Pirata", monthlyPrice = 10m, isActive = true }), HttpStatusCode.Forbidden, "reception create plan");
         await ForgeClient.AssertStatusAsync(await reception.PostAsync("/api/modalities", new { name = "Pirata", type = "Strength", color = "#112233", sortOrder = 9, isActive = true }), HttpStatusCode.Forbidden, "reception create modality");
+        await ForgeClient.AssertStatusAsync(await reception.DeleteAsync($"/api/plans/{planId}"), HttpStatusCode.Forbidden, "reception delete plan");
+        await ForgeClient.AssertStatusAsync(await reception.DeleteAsync($"/api/modalities/{modalityId}"), HttpStatusCode.Forbidden, "reception delete modality");
         await ForgeClient.AssertStatusAsync(await reception.PostAsync("/api/instructors", new { name = "Instrutor Pirata", isActive = true }), HttpStatusCode.Forbidden, "reception create instructor");
 
         // Operational areas allowed for reception.

@@ -1,11 +1,16 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext, type AuthContextValue } from '../auth/auth-context';
-import type { GymSettings, PaymentSettings, WhatsAppSettings } from '../lib/types';
+import type { GymSettings, Modality, PaymentSettings, Plan, WhatsAppSettings } from '../lib/types';
 import { SettingsPage } from './SettingsPage';
+
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
 
 const gym: GymSettings = {
   id: 1,
@@ -52,6 +57,14 @@ const payments: PaymentSettings = {
   checkoutExpiryMinutes: 1440,
 };
 
+const modalities: Modality[] = [
+  { id: 'modality-1', name: 'Kickboxing', type: 'MartialArt', color: '#F25A1C', sortOrder: 1, isActive: true, createdAt: '2026-12-21T10:00:00Z' },
+];
+
+const plans: Plan[] = [
+  { id: 'plan-1', name: 'Plano Mensal', description: null, monthlyPrice: 129.9, isActive: true, createdAt: '2026-12-21T10:00:00Z' },
+];
+
 const authValue: AuthContextValue = {
   loading: false,
   session: {
@@ -93,14 +106,26 @@ function renderSettings(entry: string) {
 
 describe('SettingsPage', () => {
   const fetchMock = vi.fn<typeof fetch>();
+  let deleteModalityResponse: () => Response;
+  let deletePlanResponse: () => Response;
 
   beforeEach(() => {
     fetchMock.mockReset();
-    fetchMock.mockImplementation(async (input) => {
+    vi.mocked(toast.success).mockReset();
+    vi.mocked(toast.error).mockReset();
+    deleteModalityResponse = () => new Response(null, { status: 204 });
+    deletePlanResponse = () => new Response(null, { status: 204 });
+    fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
       if (url === '/api/settings/gym') return json(gym);
       if (url === '/api/settings/whatsapp') return json(whatsapp);
       if (url === '/api/settings/payments') return json(payments);
+      if (url === '/api/auth/csrf') return json({});
+      if (url === '/api/modalities' && method === 'GET') return json(modalities);
+      if (url === '/api/plans' && method === 'GET') return json(plans);
+      if (url === '/api/modalities/modality-1' && method === 'DELETE') return deleteModalityResponse();
+      if (url === '/api/plans/plan-1' && method === 'DELETE') return deletePlanResponse();
       return json({ message: `Unexpected request: ${url}` }, 404);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -140,5 +165,65 @@ describe('SettingsPage', () => {
       expect(fetchMock.mock.calls.some(([url]) => url === '/api/settings/payments')).toBe(true);
     });
     expect(screen.getByRole('button', { name: 'Pagamentos' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('deletes an unused modality after confirmation', async () => {
+    const user = userEvent.setup();
+    renderSettings('/configuracoes?secao=modalidades');
+
+    expect(await screen.findByText('Kickboxing')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Excluir modalidade Kickboxing' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Excluir modalidade' });
+    expect(dialog).toHaveTextContent('Kickboxing');
+    await user.click(within(dialog).getByRole('button', { name: 'Excluir modalidade' }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/modalities/modality-1', expect.objectContaining({ method: 'DELETE' }));
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Excluir modalidade' })).not.toBeInTheDocument();
+    });
+    expect(toast.success).toHaveBeenCalledWith('Modalidade excluída.');
+  });
+
+  it('deletes an unused plan after confirmation', async () => {
+    const user = userEvent.setup();
+    renderSettings('/configuracoes?secao=planos');
+
+    expect(await screen.findByText('Plano Mensal')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Excluir plano Plano Mensal' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Excluir plano' });
+    expect(dialog).toHaveTextContent('Plano Mensal');
+    await user.click(within(dialog).getByRole('button', { name: 'Excluir plano' }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/plans/plan-1', expect.objectContaining({ method: 'DELETE' }));
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Excluir plano' })).not.toBeInTheDocument();
+    });
+    expect(toast.success).toHaveBeenCalledWith('Plano excluído.');
+  });
+
+  it('surfaces the server reason when a catalog item is in use', async () => {
+    const user = userEvent.setup();
+    const reason = 'Esta modalidade está vinculada a alunos ou turmas e não pode ser excluída. Desative-a para impedir novos usos.';
+    deleteModalityResponse = () => json({ message: reason }, 409);
+    renderSettings('/configuracoes?secao=modalidades');
+
+    expect(await screen.findByText('Kickboxing')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Excluir modalidade Kickboxing' }));
+    const dialog = screen.getByRole('dialog', { name: 'Excluir modalidade' });
+    await user.click(within(dialog).getByRole('button', { name: 'Excluir modalidade' }));
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(reason);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Excluir modalidade' })).not.toBeInTheDocument();
+    });
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });

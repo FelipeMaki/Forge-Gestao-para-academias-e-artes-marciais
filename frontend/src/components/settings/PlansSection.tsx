@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Plus, Tags } from 'lucide-react';
+import { Pencil, Plus, Tags, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '../../lib/api';
 import { formatCurrency, parseCurrencyInput } from '../../lib/format';
 import type { Plan } from '../../lib/types';
-import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, Input, Modal, Spinner, Switch, Textarea } from '../ui';
+import { Badge, Button, Card, CardHeader, ConfirmDialog, EmptyState, ErrorState, Field, Input, Modal, Spinner, Switch, Textarea } from '../ui';
 
 interface PlanFormState {
   name: string;
@@ -22,6 +22,7 @@ export function PlansSection() {
   const [editing, setEditing] = useState<Plan | null>(null);
   const [form, setForm] = useState<PlanFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Plan | null>(null);
 
   const query = useQuery({
     queryKey: ['plans'],
@@ -39,6 +40,19 @@ export function PlansSection() {
       setModalOpen(false);
     },
     onError: (error: Error) => setFormError(error.message),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (plan: Plan) => api<void>(`/api/plans/${plan.id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      toast.success('Plano excluído.');
+      void queryClient.invalidateQueries({ queryKey: ['plans'] });
+      setDeleting(null);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message);
+      setDeleting(null);
+    },
   });
 
   // Load the form when the modal opens for a different plan (adjust state during render).
@@ -159,10 +173,37 @@ export function PlansSection() {
               >
                 <Pencil className="h-4 w-4" />
               </button>
+              <button
+                type="button"
+                aria-label={`Excluir plano ${plan.name}`}
+                title="Excluir"
+                onClick={() => setDeleting(plan)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-400 transition-colors hover:bg-danger-50 hover:text-danger-600"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
             </li>
           ))}
         </ul>
       )}
+
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(value) => {
+          if (!value && !deleteMutation.isPending) setDeleting(null);
+        }}
+        title="Excluir plano"
+        description={
+          deleting
+            ? `Excluir permanentemente o plano "${deleting.name}"? A exclusão só é permitida se não houver alunos ou mensalidades vinculados; caso contrário, desative-o.`
+            : ''
+        }
+        confirmLabel="Excluir plano"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (deleting) deleteMutation.mutate(deleting);
+        }}
+      />
 
       <Modal
         open={modalOpen}

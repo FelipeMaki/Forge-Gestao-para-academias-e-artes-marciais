@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Dumbbell, Pencil, Plus } from 'lucide-react';
+import { Dumbbell, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '../../lib/api';
 import { MODALITY_TYPE_LABELS } from '../../lib/format';
 import type { Modality, ModalityType } from '../../lib/types';
-import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, Input, Modal, Select, Spinner, Switch } from '../ui';
+import { Badge, Button, Card, CardHeader, ConfirmDialog, EmptyState, ErrorState, Field, Input, Modal, Select, Spinner, Switch } from '../ui';
 
 interface ModalityFormState {
   name: string;
@@ -23,6 +23,7 @@ export function ModalitiesSection() {
   const [editing, setEditing] = useState<Modality | null>(null);
   const [form, setForm] = useState<ModalityFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Modality | null>(null);
 
   const query = useQuery({
     queryKey: ['modalities'],
@@ -40,6 +41,19 @@ export function ModalitiesSection() {
       setModalOpen(false);
     },
     onError: (error: Error) => setFormError(error.message),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (modality: Modality) => api<void>(`/api/modalities/${modality.id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      toast.success('Modalidade excluída.');
+      void queryClient.invalidateQueries({ queryKey: ['modalities'] });
+      setDeleting(null);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message);
+      setDeleting(null);
+    },
   });
 
   // Load the form when the modal opens for a different modality (adjust state during render).
@@ -153,10 +167,37 @@ export function ModalitiesSection() {
               >
                 <Pencil className="h-4 w-4" />
               </button>
+              <button
+                type="button"
+                aria-label={`Excluir modalidade ${modality.name}`}
+                title="Excluir"
+                onClick={() => setDeleting(modality)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-400 transition-colors hover:bg-danger-50 hover:text-danger-600"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
             </li>
           ))}
         </ul>
       )}
+
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(value) => {
+          if (!value && !deleteMutation.isPending) setDeleting(null);
+        }}
+        title="Excluir modalidade"
+        description={
+          deleting
+            ? `Excluir permanentemente a modalidade "${deleting.name}"? A exclusão só é permitida se não houver alunos ou turmas vinculados; caso contrário, desative-a.`
+            : ''
+        }
+        confirmLabel="Excluir modalidade"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (deleting) deleteMutation.mutate(deleting);
+        }}
+      />
 
       <Modal
         open={modalOpen}

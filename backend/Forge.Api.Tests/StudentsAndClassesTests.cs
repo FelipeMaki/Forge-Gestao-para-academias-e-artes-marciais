@@ -319,4 +319,65 @@ public sealed class StudentsAndClassesTests
         Assert.EndsWith("/api/webhooks/payments/asaas", paymentSettings.GetProperty("webhookUrl").GetString());
         Assert.DoesNotContain("test-asaas-key", paymentSettings.GetRawText());
     }
+
+    [Fact]
+    public async Task Catalog_delete_removes_only_unused_items_and_preserves_history()
+    {
+        using var factory = new ForgeApiFactory();
+        var admin = await new ForgeClient(factory).LoginAdminAsync();
+
+        var modality = await admin.PostAsync("/api/modalities", new { name = "Kickboxing Descartável", type = "MartialArt", color = "#334455", sortOrder = 11, isActive = true });
+        await ForgeClient.AssertStatusAsync(modality, HttpStatusCode.Created, "create disposable modality");
+        var modalityId = (await admin.JsonAsync(modality)).GetProperty("id").GetGuid();
+
+        var plan = await admin.PostAsync("/api/plans", new { name = "Plano Descartável", description = (string?)null, monthlyPrice = 59.90m, isActive = true });
+        await ForgeClient.AssertStatusAsync(plan, HttpStatusCode.Created, "create disposable plan");
+        var planId = (await admin.JsonAsync(plan)).GetProperty("id").GetGuid();
+
+        await ForgeClient.AssertStatusAsync(await admin.DeleteAsync($"/api/modalities/{Guid.NewGuid()}"), HttpStatusCode.NotFound, "delete unknown modality");
+        await ForgeClient.AssertStatusAsync(await admin.DeleteAsync($"/api/plans/{Guid.NewGuid()}"), HttpStatusCode.NotFound, "delete unknown plan");
+
+        // Unused records can be deleted; a second delete returns 404.
+        await ForgeClient.AssertStatusAsync(await admin.DeleteAsync($"/api/modalities/{modalityId}"), HttpStatusCode.NoContent, "delete unused modality");
+        await ForgeClient.AssertStatusAsync(await admin.DeleteAsync($"/api/modalities/{modalityId}"), HttpStatusCode.NotFound, "delete modality twice");
+        var remainingModalities = await admin.JsonAsync(await admin.GetAsync("/api/modalities"));
+        Assert.DoesNotContain(remainingModalities.EnumerateArray(), m => m.GetProperty("id").GetGuid() == modalityId);
+
+        await ForgeClient.AssertStatusAsync(await admin.DeleteAsync($"/api/plans/{planId}"), HttpStatusCode.NoContent, "delete unused plan");
+        await ForgeClient.AssertStatusAsync(await admin.DeleteAsync($"/api/plans/{planId}"), HttpStatusCode.NotFound, "delete plan twice");
+        var remainingPlans = await admin.JsonAsync(await admin.GetAsync("/api/plans"));
+        Assert.DoesNotContain(remainingPlans.EnumerateArray(), p => p.GetProperty("id").GetGuid() == planId);
+
+        // Records referenced by students/subscriptions keep their history.
+        var jiuJitsu = await TestData.ModalityIdAsync(admin, "Jiu-Jitsu");
+        var usedPlanId = await TestData.PlanIdAsync(admin);
+        var student = await TestData.CreateStudentAsync(admin, "Aluna Catálogo Preservado", "+5511987650124", null, usedPlanId, jiuJitsu, 10);
+        Assert.Equal("Active", student.GetProperty("status").GetString());
+        var studentId = student.GetProperty("id").GetGuid();
+
+        var conflictModality = await admin.DeleteAsync($"/api/modalities/{jiuJitsu}");
+        await ForgeClient.AssertStatusAsync(conflictModality, HttpStatusCode.Conflict, "delete modality linked to student");
+        Assert.Contains("vinculada", (await admin.JsonAsync(conflictModality)).GetProperty("message").GetString());
+
+        var conflictPlan = await admin.DeleteAsync($"/api/plans/{usedPlanId}");
+        await ForgeClient.AssertStatusAsync(conflictPlan, HttpStatusCode.Conflict, "delete plan linked to subscription");
+        Assert.Contains("vinculado", (await admin.JsonAsync(conflictPlan)).GetProperty("message").GetString());
+
+        var studentAfter = await admin.JsonAsync(await admin.GetAsync($"/api/students/{studentId}"));
+        Assert.Equal(usedPlanId, studentAfter.GetProperty("subscription").GetProperty("planId").GetGuid());
+        Assert.Contains((await admin.JsonAsync(await admin.GetAsync("/api/modalities"))).EnumerateArray(), m => m.GetProperty("id").GetGuid() == jiuJitsu);
+        Assert.Contains((await admin.JsonAsync(await admin.GetAsync("/api/plans"))).EnumerateArray(), p => p.GetProperty("id").GetGuid() == usedPlanId);
+
+        // A modality referenced only by a class is protected as well.
+        var classModality = await admin.PostAsync("/api/modalities", new { name = "Muay Thai Catálogo", type = "MartialArt", color = "#445566", sortOrder = 12, isActive = true });
+        await ForgeClient.AssertStatusAsync(classModality, HttpStatusCode.Created, "create class-only modality");
+        var classModalityId = (await admin.JsonAsync(classModality)).GetProperty("id").GetGuid();
+        await ForgeClient.AssertStatusAsync(await admin.PostAsync("/api/classes", TestData.ClassPayload("Turma Catálogo", classModalityId)), HttpStatusCode.Created, "create class using modality");
+        await ForgeClient.AssertStatusAsync(await admin.DeleteAsync($"/api/modalities/{classModalityId}"), HttpStatusCode.Conflict, "delete modality linked to class");
+
+        var audit = await admin.JsonAsync(await admin.GetAsync("/api/audit?limit=100"));
+        var actions = audit.EnumerateArray().Select(a => a.GetProperty("action").GetString()).ToList();
+        Assert.Contains("modality.delete", actions);
+        Assert.Contains("plan.delete", actions);
+    }
 }

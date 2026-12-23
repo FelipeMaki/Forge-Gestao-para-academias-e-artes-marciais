@@ -78,6 +78,34 @@ public static partial class CatalogEndpoints
             return Results.Ok(modality);
         }).RequireAuthorization("AdminOnly");
 
+        modalities.MapDelete("/{id:guid}", async (Guid id, AppDbContext db, AuditService audit) =>
+        {
+            var modality = await db.Modalities.FindAsync(id);
+            if (modality is null)
+            {
+                return ApiResults.NotFound("Modalidade não encontrada.");
+            }
+
+            if (await ModalityInUseAsync(db, id))
+            {
+                return ApiResults.Conflict(ModalityInUseMessage);
+            }
+
+            db.Modalities.Remove(modality);
+            audit.Add(db, "modality.delete", "Modality", modality.Id, new { name = modality.Name });
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                // Corrida entre a verificação e o DELETE: a FK Restrict protege o histórico.
+                return ApiResults.Conflict(ModalityInUseMessage);
+            }
+
+            return Results.NoContent();
+        }).RequireAuthorization("AdminOnly");
+
         var plans = app.MapGroup("/api/plans").WithTags("Planos").RequireAuthorization();
         plans.MapGet("", async (AppDbContext db) =>
             Results.Ok(await db.Plans.AsNoTracking().OrderBy(p => p.MonthlyPrice).ToListAsync()));
@@ -136,6 +164,34 @@ public static partial class CatalogEndpoints
             return Results.Ok(plan);
         }).RequireAuthorization("AdminOnly");
 
+        plans.MapDelete("/{id:guid}", async (Guid id, AppDbContext db, AuditService audit) =>
+        {
+            var plan = await db.Plans.FindAsync(id);
+            if (plan is null)
+            {
+                return ApiResults.NotFound("Plano não encontrado.");
+            }
+
+            if (await db.Subscriptions.AnyAsync(s => s.PlanId == id))
+            {
+                return ApiResults.Conflict("Este plano está vinculado a alunos e mensalidades e não pode ser excluído. Desative-o para impedir novos usos.");
+            }
+
+            db.Plans.Remove(plan);
+            audit.Add(db, "plan.delete", "Plan", plan.Id, new { name = plan.Name });
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                // Corrida entre a verificação e o DELETE: a FK Restrict protege o histórico.
+                return ApiResults.Conflict("Este plano está vinculado a alunos e mensalidades e não pode ser excluído. Desative-o para impedir novos usos.");
+            }
+
+            return Results.NoContent();
+        }).RequireAuthorization("AdminOnly");
+
         var instructors = app.MapGroup("/api/instructors").WithTags("Instrutores").RequireAuthorization();
         instructors.MapGet("", async (AppDbContext db) =>
             Results.Ok(await db.Instructors.AsNoTracking().OrderBy(i => i.Name).ToListAsync()));
@@ -190,6 +246,12 @@ public static partial class CatalogEndpoints
 
         return app;
     }
+
+    private const string ModalityInUseMessage =
+        "Esta modalidade está vinculada a alunos ou turmas e não pode ser excluída. Desative-a para impedir novos usos.";
+
+    private static async Task<bool> ModalityInUseAsync(AppDbContext db, Guid id) =>
+        await db.Classes.AnyAsync(c => c.ModalityId == id) || await db.StudentModalities.AnyAsync(m => m.ModalityId == id);
 
     private static string? ValidateModality(ModalityRequest request)
     {
