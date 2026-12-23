@@ -1,4 +1,4 @@
-name: forge
+name: ${FORGE_PROJECT_NAME:-forge}
 
 services:
   db:
@@ -25,7 +25,7 @@ services:
       context: ./backend/Forge.Api
     restart: unless-stopped
     env_file:
-      - .env
+      - ${FORGE_ENV_FILE:-.env}
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
@@ -78,11 +78,11 @@ services:
 
 volumes:
   forge_pgdata:
-    name: forge_pgdata
+    name: ${FORGE_PGDATA_VOLUME:-forge_pgdata}
   forge_dpkeys:
-    name: forge_dpkeys
+    name: ${FORGE_DPKEYS_VOLUME:-forge_dpkeys}
 
 networks:
   forge_internal:
-    name: forge_internal
+    name: ${FORGE_NETWORK:-forge_internal}
     driver: bridge

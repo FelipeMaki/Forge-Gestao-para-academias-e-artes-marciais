@@ -68,7 +68,9 @@ Navegador ──▶ Nginx (:8080) ──/api/──▶ API .NET (:8080) ──�
   presencial (Dinheiro, Transferência, Cartão presencial, Outro), cancelamento (Admin), link de pagamento
   Pix/cartão (Asaas Checkout), sincronização de status, estorno (Admin) e lembretes de WhatsApp manuais.
 - **Configurações** (somente Administrador): dados da academia, modalidades, planos, instrutores, equipe,
-  WhatsApp, pagamentos e auditoria.
+  WhatsApp, pagamentos e auditoria. Modalidades e planos sem alunos, turmas ou mensalidades vinculados podem ser
+  excluídos definitivamente (com confirmação e auditoria); quando há vínculos, a API responde `409` e orienta a
+  inativar o item para preservar o histórico.
 - **Equipe**: criação de acessos (Administrador ou Recepção) com senha inicial forte gerada, redefinição de
   senha com encerramento de sessões antigas e bloqueio de auto-desativação/auto-rebaixamento do último admin.
 - **Auditoria**: registro de ações sensíveis com usuário, data/hora (São Paulo), IP e detalhes em JSONB.
@@ -135,6 +137,12 @@ docker compose up -d --build      # recompila e sobe após mudanças
 > ```
 > Os scripts em `scripts/` já executam o Compose a partir de um diretório neutro com caminhos explícitos,
 > então funcionam mesmo a partir da pasta original.
+
+O `docker-compose.yml` aceita variáveis opcionais para isolar instâncias ou testes sem alterar a stack padrão:
+`FORGE_PROJECT_NAME` (padrão `forge`), `FORGE_ENV_FILE` (`.env`), `FORGE_PGDATA_VOLUME` (`forge_pgdata`),
+`FORGE_DPKEYS_VOLUME` (`forge_dpkeys`) e `FORGE_NETWORK` (`forge_internal`). O script
+`scripts/e2e/local.ps1`/`local.sh` usa esses parâmetros para subir uma stack descartável na porta 8081 sem
+tocar na stack local nem nos volumes `forge_pgdata`/`forge_dpkeys`.
 
 Os containers `api` e `web` rodam com filesystem somente leitura, `no-new-privileges`, todas as capabilities
 removidas e usuários não-root. O Nginx adiciona cabeçalhos de segurança (CSP, HSTS, `X-Frame-Options: DENY`,
@@ -369,14 +377,15 @@ chmod +x scripts/backup.sh scripts/restore.sh
 ### Testes automatizados
 
 ```powershell
-# Backend: 42 testes + 6 de integração PostgreSQL (48 no total quando FORGE_TEST_POSTGRES está definido).
-# Cobre autenticação, CSRF, lockout, rate limit, limites de corpo, permissões, alunos/turmas, cobrança,
-# webhooks Asaas, WhatsApp, automação, dashboard, gateways e validade de payloads.
+# Backend: 43 testes + 6 de integração PostgreSQL (49 no total quando FORGE_TEST_POSTGRES está definido).
+# Cobre autenticação, CSRF, lockout, rate limit, limites de corpo, permissões, alunos/turmas, catálogo
+# (incluindo exclusão protegida de modalidades/planos), cobrança, webhooks Asaas, WhatsApp, automação,
+# dashboard, gateways e validade de payloads.
 cd backend\Forge.Api.Tests
 dotnet test
 
-# Front-end (37 testes: helpers de formato, política/gerador de senha, cliente HTTP/CSRF, LoginPage,
-# SettingsPage e abas)
+# Front-end (40 testes: helpers de formato, política/gerador de senha, cliente HTTP/CSRF, LoginPage,
+# SettingsPage com abas e exclusão de catálogo)
 cd ..\..\frontend
 npm run typecheck
 npm run lint
@@ -386,9 +395,9 @@ npm run build
 
 | Suíte | Comando | Testes | Dependências |
 | --- | --- | --- | --- |
-| Backend (xUnit + InMemory) | `dotnet test` em `backend/Forge.Api.Tests` | 42 (+6 de integração ignorados sem banco) | Nenhuma |
-| Integração PostgreSQL | `FORGE_TEST_POSTGRES=... dotnet test` | 6 (total 48) | PostgreSQL 18 com permissão de `CREATE DATABASE` |
-| Front-end (Vitest) | `npm run test` em `frontend` | 37 | Nenhuma (jsdom) |
+| Backend (xUnit + InMemory) | `dotnet test` em `backend/Forge.Api.Tests` | 43 (+6 de integração ignorados sem banco) | Nenhuma |
+| Integração PostgreSQL | `FORGE_TEST_POSTGRES=... dotnet test` | 6 (total 49) | PostgreSQL 18 com permissão de `CREATE DATABASE` |
+| Front-end (Vitest) | `npm run test` em `frontend` | 40 | Nenhuma (jsdom) |
 | Smoke da API | `node scripts/e2e/smoke.mjs` | 12 etapas | Stack em execução |
 | Navegador (Playwright) | `npm run e2e` em `frontend` | 7 (1 é ignorado sem a recepção existente) | Stack em execução + Chromium |
 
@@ -442,7 +451,8 @@ com viewport desktop 1440×900 e cenário mobile 390×844, locale `pt-BR` e fuso
 
 - `auth.spec.ts`: redirecionamento de rotas protegidas, validação de login, cookie `forge_auth` (`HttpOnly`,
   `SameSite=Strict`, ilegível por JavaScript), navegação do administrador e logout.
-- `settings.spec.ts`: criação/edição de modalidade e plano (incluindo moeda `123,45` → `199,90`).
+- `settings.spec.ts`: criação/edição/exclusão de modalidade e plano (incluindo moeda `123,45` → `199,90` e
+  limpeza via API em caso de falha).
 - `students.spec.ts`: cadastro completo, busca por e-mail, ficha, edição e inativação (com limpeza via API em caso
   de falha).
 - `team-password.spec.ts`: administrador cria recepção temporária, primeiro acesso vai para `/alterar-senha`, API
@@ -469,8 +479,31 @@ Contrato de ambiente: `E2E_ADMIN_EMAIL` e `E2E_ADMIN_PASSWORD` são obrigatória
 pendente — a recepção demo criada com `SEED_DEMO_DATA=true` atende. `E2E_BASE_URL` permite apontar para outra URL. A
 suíte usa `workers: 1` por causa do rate limit de autenticação e do estado compartilhado do catálogo; o relatório HTML
 fica em `frontend/playwright-report/` e os artefatos de falha em `frontend/test-results/` (ambos ignorados pelo Git).
-Os testes criam dados únicos por execução e desativam usuários/alunos temporários; modalidades e planos criados
-permanecem no catálogo por não haver endpoint de exclusão.
+Os testes criam dados únicos por execução, desativam usuários/alunos temporários e excluem as modalidades/planos
+criados (pela própria interface e, em caso de falha, pela API no `finally`).
+
+### E2E descartável (stack Docker isolada)
+
+Para validar o projeto localmente sem poluir a stack `forge` (porta 8080) nem seus volumes, use o script
+descartável. Ele gera credenciais aleatórias, sobe uma stack isolada (`forge-e2e`, volumes `forge_e2e_pgdata`/
+`forge_e2e_dpkeys`, rede `forge_e2e_internal`, porta 8081), executa o smoke e o Playwright nessa stack e, ao final
+(inclusive em caso de falha), executa `docker compose down -v`, remove os volumes e apaga o `.env.e2e` temporário:
+
+```powershell
+.\scripts\e2e\local.ps1                 # smoke + Playwright na porta 8081
+.\scripts\e2e\local.ps1 -Port 8090      # outra porta
+.\scripts\e2e\local.ps1 -SkipPlaywright # só o smoke da API
+```
+
+```bash
+./scripts/e2e/local.sh
+E2E_LOCAL_PORT=8090 ./scripts/e2e/local.sh
+E2E_SKIP_PLAYWRIGHT=1 ./scripts/e2e/local.sh
+```
+
+Pré-requisitos: Docker Compose v2, Node.js 24 (`npm ci` e `npm run e2e:install` em `frontend` para o Playwright).
+O script usa o mesmo `docker-compose.yml` parametrizado e não altera `.env`, containers ou dados da stack local.
+Em caso de falha, os logs da stack descartável são exibidos antes da limpeza.
 
 ### CI e verificações de segurança
 
@@ -577,7 +610,9 @@ GitHub Actions. A política de reporte de vulnerabilidades está em [SECURITY.md
 ├── SECURITY.md                  # política de reporte de vulnerabilidades
 ├── scripts/
 │   ├── backup/restore (sh e ps1)
-│   └── e2e/smoke.mjs            # smoke test da API (Node 24, sem dependências)
+│   └── e2e/
+│       ├── smoke.mjs            # smoke test da API (Node 24, sem dependências)
+│       └── local (sh e ps1)     # stack Docker descartável: smoke + Playwright
 ├── .github/
 │   ├── dependabot.yml           # atualizações semanais de dependências
 │   └── workflows/ci.yml         # integração contínua e verificações de segurança
@@ -606,7 +641,9 @@ GitHub Actions. A política de reporte de vulnerabilidades está em [SECURITY.md
 
 - **Auth**: `GET /api/auth/csrf`, `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/logout`,
   `POST /api/auth/change-password`
-- **Catálogo**: `/api/modalities`, `/api/plans`, `/api/instructors`
+- **Catálogo**: `/api/modalities`, `/api/plans`, `/api/instructors` (incluindo `DELETE /api/modalities/{id}` e
+  `DELETE /api/plans/{id}`, somente Admin; `204` se excluído, `404` se inexistente e `409` se vinculado a
+  alunos, turmas ou mensalidades)
 - **Alunos**: `/api/students`, `/api/students/{id}`
 - **Turmas**: `/api/classes`, `/api/classes/{id}`, `/api/classes/{id}/enrollments`
 - **Financeiro**: `/api/invoices`, `/api/invoices/summary`, `/api/invoices/{id}`, `/api/invoices/generate`,
@@ -644,3 +681,7 @@ GitHub Actions. A política de reporte de vulnerabilidades está em [SECURITY.md
   `CREATE DATABASE`, conforme a seção [Testes, lint e CI](#testes-lint-e-ci).
 - **`429 rate_limited` ao testar localmente**: as janelas são de 1 minuto por cliente; aguarde o `Retry-After` ou
   reinicie a API para zerar os contadores em memória.
+- **Excluir modalidade/plano retorna `409`**: o item está vinculado a alunos, turmas ou mensalidades e o histórico
+  é preservado; desative-o em Configurações para impedir novos usos.
+- **Porta do E2E descartável ocupada**: rode `.\scripts\e2e\local.ps1 -Port 8090` (ou
+  `E2E_LOCAL_PORT=8090 ./scripts/e2e/local.sh`) ou libere a porta 8081.
