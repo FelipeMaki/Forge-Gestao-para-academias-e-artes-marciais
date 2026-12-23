@@ -9,7 +9,6 @@ import {
   MessageCircle,
   ReceiptText,
   TrendingUp,
-  UserPlus,
   Users,
 } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -43,7 +42,6 @@ import {
   formatDateTime,
   formatPercent,
   formatReferenceMonth,
-  ROLE_LABELS,
 } from "../lib/format";
 import { paymentMethodLabel } from "../lib/status";
 import type { DashboardData, MessageResponse } from "../lib/types";
@@ -93,19 +91,11 @@ function KpiCard({
   to?: string;
 }) {
   const content = (
-    <Card
-      className={
-        tone === "dark"
-          ? "relative h-full overflow-hidden border-ink-900 bg-ink-900 bg-grid-dark text-cream-50"
-          : tone === "danger"
-            ? "h-full border-danger-500/20"
-            : "h-full transition-shadow hover:shadow-lift"
-      }
-    >
+    <Card>
       <div className="relative p-5">
         <div className="flex items-start justify-between gap-3">
           <p
-            className={`text-[11px] font-bold uppercase tracking-[0.18em] ${tone === "dark" ? "text-cream-400" : "text-ink-400"}`}
+            className={`text-[11px] font-bold uppercase tracking-[0.18em] ${tone === "dark" ? "dark" : "text-ink-400"}`}
           >
             {label}
           </p>
@@ -115,7 +105,7 @@ function KpiCard({
                 ? "bg-flame-500/20 text-flame-400"
                 : tone === "danger"
                   ? "bg-danger-50 text-danger-600"
-                  : "bg-cream-100 text-ink-600"
+                  : "bg-flame-500/20 text-flame-400"
             }`}
           >
             <Icon className="h-[18px] w-[18px]" />
@@ -124,7 +114,7 @@ function KpiCard({
         <p
           className={`mt-3 font-display text-[44px] font-bold leading-none tracking-tight ${
             tone === "dark"
-              ? "text-cream-50"
+              ? "dark"
               : tone === "danger"
                 ? "text-danger-700"
                 : "text-ink-900"
@@ -133,7 +123,7 @@ function KpiCard({
           {value}
         </p>
         <p
-          className={`mt-2 text-xs leading-relaxed ${tone === "dark" ? "text-cream-400" : "text-ink-400"}`}
+          className={`mt-2 text-xs leading-relaxed ${tone === "dark" ? "dark" : "text-ink-400"}`}
         >
           {hint}
         </p>
@@ -198,7 +188,7 @@ export function DashboardPage() {
   return (
     <div className="animate-fade-in">
       <PageHeader
-        eyebrow={`${greeting()}, ${user ? firstName(user.fullName) : ""} · ${ROLE_LABELS[user?.role ?? "Reception"] ?? ""}`}
+        eyebrow={`${greeting()}, ${user ? firstName(user.fullName) : ""}`}
         title="Dashboard"
         subtitle={`Visão geral de ${gymName} em ${formatDate(data.today, { weekday: "long", day: "2-digit", month: "long", year: "numeric" })}.`}
         actions={
@@ -207,9 +197,6 @@ export function DashboardPage() {
               <Button variant="secondary" icon={ReceiptText}>
                 Mensalidades
               </Button>
-            </Link>
-            <Link to="/alunos?novo=1">
-              <Button icon={UserPlus}>Novo aluno</Button>
             </Link>
           </>
         }
