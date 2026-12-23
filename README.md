@@ -319,9 +319,8 @@ Aguarde a aprovação do template na Meta antes de ativar a automação. Nome e 
    - Token de verificação: o mesmo de `WHATSAPP_WEBHOOK_VERIFY_TOKEN`
    - Assine o campo `messages` (a Meta também envia status `sent`, `delivered`, `read`, `failed`, usados para
      atualizar o status de cada lembrete).
-6. Em **Configurações → WhatsApp**, use **Testar conexão com a Meta**, ative a automação, escolha os dias de
-   atraso (1 a 365, máximo 10), o limite de lembretes por mensalidade (1 a 10), a janela de envio e se envia
-   apenas em dias úteis.
+6. Em **Configurações → WhatsApp**, ative a automação, escolha os dias de atraso (1 a 365, máximo 10), o limite
+   de lembretes por mensalidade (1 a 10), a janela de envio e se envia apenas em dias úteis.
 7. Garanta que o app tenha o número de telefone do aluno cadastrado com DDI (`+55...`) e o aluno com
    **opt-in de WhatsApp** marcado (o padrão no cadastro é autorizado).
 

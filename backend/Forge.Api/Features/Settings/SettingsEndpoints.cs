@@ -231,13 +231,7 @@ public static partial class SettingsEndpoints
             updatedAt = settings.UpdatedAt,
             integrationConfigured = whatsAppOptions.IsConfigured,
             paymentsConfigured = !string.IsNullOrWhiteSpace(paymentOptions.AsaasApiKey) && !string.IsNullOrWhiteSpace(paymentOptions.AsaasBaseUrl),
-            webhookUrl = $"{appOptions.PublicAppUrl.TrimEnd('/')}/api/webhooks/whatsapp",
             publicPaymentBaseUrl = $"{appOptions.PublicAppUrl.TrimEnd('/')}/api/public/pay",
-            apiVersion = whatsAppOptions.ApiVersion,
-            phoneNumberIdConfigured = !string.IsNullOrWhiteSpace(whatsAppOptions.PhoneNumberId),
-            accessTokenConfigured = !string.IsNullOrWhiteSpace(whatsAppOptions.AccessToken),
-            appSecretConfigured = !string.IsNullOrWhiteSpace(whatsAppOptions.AppSecret),
-            webhookVerifyTokenConfigured = !string.IsNullOrWhiteSpace(whatsAppOptions.WebhookVerifyToken),
         };
     }
 }

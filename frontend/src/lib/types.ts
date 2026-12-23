@@ -407,20 +407,7 @@ export interface WhatsAppSettings {
   updatedAt: string;
   integrationConfigured: boolean;
   paymentsConfigured: boolean;
-  webhookUrl: string;
   publicPaymentBaseUrl: string;
-  apiVersion: string;
-  phoneNumberIdConfigured: boolean;
-  accessTokenConfigured: boolean;
-  appSecretConfigured: boolean;
-  webhookVerifyTokenConfigured: boolean;
-}
-
-export interface WhatsAppConnectionResult {
-  connected: boolean;
-  displayPhoneNumber: string | null;
-  verifiedName: string | null;
-  error: string | null;
 }
 
 export interface PaymentSettings {

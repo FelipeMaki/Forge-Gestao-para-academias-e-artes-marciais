@@ -36,15 +36,19 @@ public sealed class WhatsAppAndAutomationTests
         var invoiceId = invoice.GetProperty("id").GetGuid();
         Assert.Equal(5, invoice.GetProperty("daysOverdue").GetInt32());
 
-        // Settings status never leaks secrets
+        // Settings status never leaks secrets or credential details
         var settingsResponse = await admin.GetAsync("/api/settings/whatsapp");
         await ForgeClient.AssertStatusAsync(settingsResponse, HttpStatusCode.OK, "whatsapp settings");
         var settings = await admin.JsonAsync(settingsResponse);
         Assert.False(settings.GetProperty("enabled").GetBoolean());
         Assert.True(settings.GetProperty("integrationConfigured").GetBoolean());
         Assert.True(settings.GetProperty("paymentsConfigured").GetBoolean());
-        Assert.True(settings.GetProperty("appSecretConfigured").GetBoolean());
-        Assert.EndsWith("/api/webhooks/whatsapp", settings.GetProperty("webhookUrl").GetString());
+        Assert.False(settings.TryGetProperty("webhookUrl", out _));
+        Assert.False(settings.TryGetProperty("apiVersion", out _));
+        Assert.False(settings.TryGetProperty("phoneNumberIdConfigured", out _));
+        Assert.False(settings.TryGetProperty("accessTokenConfigured", out _));
+        Assert.False(settings.TryGetProperty("appSecretConfigured", out _));
+        Assert.False(settings.TryGetProperty("webhookVerifyTokenConfigured", out _));
         Assert.DoesNotContain("test-whatsapp-token", settings.GetRawText());
         Assert.DoesNotContain("test-whatsapp-app-secret", settings.GetRawText());
 

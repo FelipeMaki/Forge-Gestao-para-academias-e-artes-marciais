@@ -39,13 +39,7 @@ const whatsapp: WhatsAppSettings = {
   updatedAt: '2026-12-21T10:00:00Z',
   integrationConfigured: false,
   paymentsConfigured: false,
-  webhookUrl: 'http://localhost:8080/api/webhooks/whatsapp',
   publicPaymentBaseUrl: 'http://localhost:8080/api/public/pay',
-  apiVersion: 'v27.0',
-  phoneNumberIdConfigured: false,
-  accessTokenConfigured: false,
-  appSecretConfigured: false,
-  webhookVerifyTokenConfigured: false,
 };
 
 const payments: PaymentSettings = {
@@ -141,6 +135,16 @@ describe('SettingsPage', () => {
     expect(await screen.findByText('Lembretes automáticos')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'WhatsApp' })).toHaveAttribute('aria-current', 'page');
     expect(fetchMock.mock.calls.some(([url]) => url === '/api/settings/whatsapp')).toBe(true);
+  });
+
+  it('does not expose Meta credential details in the WhatsApp section', async () => {
+    renderSettings('/configuracoes?secao=whatsapp');
+
+    expect(await screen.findByText('Lembretes automáticos')).toBeInTheDocument();
+    expect(screen.queryByText('Conexão com a Meta')).not.toBeInTheDocument();
+    expect(screen.queryByText(/WHATSAPP_/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/WHATSAPP_ACCESS_TOKEN|WHATSAPP_APP_SECRET/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Testar conexão com a Meta' })).not.toBeInTheDocument();
   });
 
   it('falls back to the gym section for unknown sections', async () => {
